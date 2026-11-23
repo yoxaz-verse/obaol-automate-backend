@@ -8,6 +8,8 @@ import { VariantRateModel } from "../database/models/variantRate";
 import { InquiryModel } from "../database/models/enquiry";
 import { OrderModel } from "../database/models/order";
 import { ProductModel } from "../database/models/product";
+import { getOperatorCompanyScope } from "../core/hooks/operatorScope";
+import { normalizeCompanyFunctionSlugs } from "../utils/companyCapabilities";
 
 const forbidden = (res: Response) =>
     res.status(403).json({ success: false, message: "You are not allowed to access this operator resource." });
@@ -30,6 +32,47 @@ const canAccessOperatorResource = async (req: Request, targetOperatorId: string)
 };
 
 export class OperatorHierarchyController {
+    static async getCapabilitySummary(req: Request, res: Response) {
+        try {
+            const operatorId = String(req.params.operatorId || "").trim();
+            if (!mongoose.Types.ObjectId.isValid(operatorId)) {
+                return res.status(400).json({ success: false, message: "Invalid operatorId." });
+            }
+            if (!await canAccessOperatorResource(req, operatorId)) return forbidden(res);
+
+            const { companyIds } = await getOperatorCompanyScope(operatorId);
+            const companies: any[] = companyIds.length ? await AssociateCompanyModel.find({
+                _id: { $in: companyIds },
+                isDeleted: { $ne: true },
+                registrationStatus: "APPROVED",
+            }).select("_id name providedCapabilities soughtCapabilities").lean() : [];
+            const eligibility: Record<string, { provided: string[]; sought: string[] }> = {};
+            const provided = new Set<string>();
+            const sought = new Set<string>();
+            companies.forEach((company: any) => {
+                const companyId = String(company._id);
+                normalizeCompanyFunctionSlugs(company.providedCapabilities).forEach((slug) => {
+                    provided.add(slug);
+                    eligibility[slug] ||= { provided: [], sought: [] };
+                    eligibility[slug].provided.push(companyId);
+                });
+                normalizeCompanyFunctionSlugs(company.soughtCapabilities, "sought").forEach((slug) => {
+                    sought.add(slug);
+                    eligibility[slug] ||= { provided: [], sought: [] };
+                    eligibility[slug].sought.push(companyId);
+                });
+            });
+            return res.json({ success: true, data: {
+                companyCount: companies.length,
+                providedCapabilities: Array.from(provided),
+                soughtCapabilities: Array.from(sought),
+                eligibility,
+            } });
+        } catch (error: any) {
+            return res.status(500).json({ success: false, message: error?.message || "Failed to load operator company capabilities." });
+        }
+    }
+
     static async getOverview(req: Request, res: Response) {
         try {
             const roleLower = normalizeRole((req as any)?.user?.role);

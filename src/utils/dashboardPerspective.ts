@@ -11,7 +11,7 @@ export const resolveAssociateDashboardRoles = (
       .filter(Boolean)
   );
   const buyerSide = perspective === "provided"
-    ? values.has("buyer") || values.has("sourcing")
+    ? values.has("buyer")
     : values.has("seller");
   const sellerSide = perspective === "provided"
     ? values.has("seller")

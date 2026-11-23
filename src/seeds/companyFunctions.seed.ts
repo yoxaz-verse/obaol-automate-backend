@@ -22,8 +22,10 @@ export const COMPANY_FUNCTION_SEED = [
     subFunctions: [],
   },
   {
-    name: "Sourcing",
-    slug: "sourcing",
+    name: "Agritech Companies",
+    slug: "agritech-companies",
+    description: "Technology and data-enabled services for agricultural commodity trade.",
+    availableIn: ["provided"],
     subFunctions: [],
   },
   {
@@ -86,6 +88,7 @@ export const seedCompanyFunctions = async () => {
         $set: {
           name: fn.name,
           description: "description" in fn ? fn.description : "",
+          availableIn: "availableIn" in fn ? fn.availableIn : ["provided", "sought"],
           isActive: true,
           orderIndex: i + 1,
           slug: fn.slug,
@@ -114,7 +117,7 @@ export const seedCompanyFunctions = async () => {
   // These aliases predate the canonical Buyer/Seller taxonomy. Keep unrelated
   // custom functions intact while ensuring the legacy pair cannot reappear.
   await CompanyFunctionModel.updateMany(
-    { slug: { $in: ["buy", "buying", "sell", "selling"] } },
+    { slug: { $in: ["buy", "buying", "sell", "selling", "sourcing"] } },
     { $set: { isActive: false } }
   );
 

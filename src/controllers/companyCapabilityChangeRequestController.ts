@@ -82,8 +82,16 @@ export class CompanyCapabilityChangeRequestController {
       validateSelection(soughtIds, soughtPriorities, "sought");
 
       const allIds = Array.from(new Set([...providedIds, ...soughtIds]));
-      const validCount = await CompanyFunctionModel.countDocuments({ _id: { $in: allIds }, isActive: true, slug: { $in: CANONICAL_COMPANY_FUNCTION_SLUGS } });
-      if (validCount !== allIds.length) return res.status(400).json({ success: false, message: "One or more company categories are unavailable." });
+      const functions = await CompanyFunctionModel.find({ _id: { $in: allIds }, isActive: true, slug: { $in: CANONICAL_COMPANY_FUNCTION_SLUGS } })
+        .select("_id availableIn")
+        .lean();
+      if (functions.length !== allIds.length) return res.status(400).json({ success: false, message: "One or more company categories are unavailable." });
+      const providedSet = new Set(providedIds);
+      const soughtSet = new Set(soughtIds);
+      if (functions.some((item: any) => providedSet.has(String(item._id)) && !(item.availableIn || ["provided", "sought"]).includes("provided"))
+        || functions.some((item: any) => soughtSet.has(String(item._id)) && !(item.availableIn || ["provided", "sought"]).includes("sought"))) {
+        return res.status(400).json({ success: false, message: "One or more company categories are unavailable in that section." });
+      }
       const eligibility = await submissionEligibility(companyId);
       if (!eligibility.canSubmit) {
         const message = eligibility.reason === "PENDING_REVIEW"
@@ -187,8 +195,14 @@ export class CompanyCapabilityChangeRequestController {
         if (!request) throw Object.assign(new Error("Pending capability request not found."), { status: 404 });
         if (action === "APPROVE") {
           const ids = Array.from(new Set([...(request as any).requestedProvidedFunctionIds, ...(request as any).requestedSoughtFunctionIds].map(String)));
-          const functions = await CompanyFunctionModel.find({ _id: { $in: ids }, isActive: true, slug: { $in: CANONICAL_COMPANY_FUNCTION_SLUGS } }).select("_id slug").session(session).lean();
+          const functions = await CompanyFunctionModel.find({ _id: { $in: ids }, isActive: true, slug: { $in: CANONICAL_COMPANY_FUNCTION_SLUGS } }).select("_id slug availableIn").session(session).lean();
           if (functions.length !== ids.length) throw Object.assign(new Error("One or more requested categories are no longer available."), { status: 400 });
+          const providedIds = new Set((request as any).requestedProvidedFunctionIds.map(String));
+          const soughtIds = new Set((request as any).requestedSoughtFunctionIds.map(String));
+          if (functions.some((item: any) => providedIds.has(String(item._id)) && !(item.availableIn || ["provided", "sought"]).includes("provided"))
+            || functions.some((item: any) => soughtIds.has(String(item._id)) && !(item.availableIn || ["provided", "sought"]).includes("sought"))) {
+            throw Object.assign(new Error("One or more requested categories are not available in that section."), { status: 400 });
+          }
           const slugById = new Map(functions.map((item: any) => [String(item._id), String(item.slug)]));
           await AssociateCompanyModel.updateOne({ _id: request.companyId, isDeleted: { $ne: true } }, { $set: {
             providedCapabilities: (request as any).requestedProvidedFunctionIds.map((value: any) => slugById.get(String(value))),

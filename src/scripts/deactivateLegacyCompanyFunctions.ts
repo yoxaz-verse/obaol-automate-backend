@@ -4,7 +4,7 @@ import { CompanyFunctionModel } from "../database/models/companyFunction";
 const ALLOWED_SLUGS = [
   "buyer",
   "seller",
-  "sourcing",
+  "agritech-companies",
   "packaging",
   "testing",
   "warehouse-storage",

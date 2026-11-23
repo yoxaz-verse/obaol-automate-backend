@@ -194,7 +194,7 @@ export const deriveSidebarRouteAudience = (mappings: GovernanceMapping[]) => can
 const LIVE_BY_FUNCTION: Record<string, string[]> = {
   buyer: ["/dashboard/bidding/my", "/dashboard/marketplace", "/dashboard/catalog", "/dashboard/enquiries", "/dashboard/sample-requests", "/dashboard/orders"],
   seller: ["/dashboard/bidding", "/dashboard/product", "/dashboard/marketplace", "/dashboard/inventory", "/dashboard/enquiries", "/dashboard/orders"],
-  sourcing: ["/dashboard/marketplace", "/dashboard/enquiries", "/dashboard/orders"],
+  "agritech-companies": ["/dashboard/execution-enquiries", "/dashboard/company", "/dashboard/requirements"],
   packaging: ["/dashboard/packaging", "/dashboard/packaging/my", "/dashboard/packaging/execution", "/dashboard/execution-enquiries", "/dashboard/orders", "/dashboard/documents"],
   testing: ["/dashboard/quality-labs", "/dashboard/quality-labs/my", "/dashboard/quality-labs/execution", "/dashboard/sample-requests", "/dashboard/documents"],
   "warehouse-storage": ["/dashboard/warehouses", "/dashboard/warehouses/operations", "/dashboard/inventory", "/dashboard/warehouse-rent"],

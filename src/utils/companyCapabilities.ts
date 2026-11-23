@@ -47,7 +47,7 @@ const normalizeToken = (value: unknown): string =>
 export const CANONICAL_COMPANY_FUNCTION_SLUGS = [
   "buyer",
   "seller",
-  "sourcing",
+  "agritech-companies",
   "packaging",
   "testing",
   "warehouse-storage",
@@ -59,7 +59,7 @@ export const CANONICAL_COMPANY_FUNCTION_SLUGS = [
   "inland-logistics",
 ] as const;
 
-export const COMPANY_FUNCTION_TAXONOMY_VERSION = 3;
+export const COMPANY_FUNCTION_TAXONOMY_VERSION = 4;
 
 const TAXONOMY_SLUG_ALIASES: Record<string, string> = {
   buy: "buyer",
@@ -76,9 +76,6 @@ export const canonicalizeCompanyFunctionTaxonomySlug = (value: unknown): string 
 const LEGACY_TO_COMPANY_FUNCTION: Record<string, string> = {
   BUYER: "buyer",
   SELLER: "seller",
-  PROCUREMENT: "sourcing",
-  PROCUREMENT_PARTNER: "sourcing",
-  SOURCING: "sourcing",
   PACKAGING: "packaging",
   PACKAGING_PARTNER: "packaging",
   CERTIFICATION: "testing",

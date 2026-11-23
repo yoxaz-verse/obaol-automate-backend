@@ -46,6 +46,7 @@
     "repair:partner-profile-indexes": "ts-node -r tsconfig-paths/register src/scripts/repairPartnerProfileIndexes.ts",
     "repair:support-conversation-indexes": "ts-node -r tsconfig-paths/register src/scripts/repairSupportConversationIndexes.ts",
     "migrate:buyer-seller-taxonomy": "ts-node src/scripts/migrateBuyerSellerTaxonomy.ts",
+    "migrate:agritech-company-capability": "ts-node src/scripts/migrateAgritechCompanyCapability.ts",
     "migrate:sidebar-common-routes": "ts-node src/scripts/migrateSidebarCommonRoutes.ts",
     "migrate:sidebar-unassigned": "ts-node src/scripts/migrateSidebarUnassigned.ts",
     "reconcile:lab-work": "ts-node src/scripts/reconcileLabWorkItems.ts",

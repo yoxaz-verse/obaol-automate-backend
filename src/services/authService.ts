@@ -503,18 +503,23 @@ const syncCompanyFunctions = async (params: {
         _id: { $in: functionIds },
         isActive: true,
     })
-        .select("_id slug")
+        .select("_id slug availableIn")
         .lean();
 
     if (functions.length !== functionIds.length) {
         throw new Error("One or more selected company categories are invalid or inactive.");
     }
 
+    const kind = params.kind || "provided";
+    if (functions.some((row: any) => !((row.availableIn || ["provided", "sought"]).includes(kind)))) {
+        throw new Error(`One or more selected company categories are not available under ${kind}.`);
+    }
+
     if ((params.kind || "provided") === "provided") {
         await CompanyFunctionMappingModel.deleteMany({ companyId });
     }
 
-    const capabilitySlugs = normalizeCompanyFunctionSlugs(functions.map((row: any) => row.slug), params.kind || "provided");
+    const capabilitySlugs = normalizeCompanyFunctionSlugs(functions.map((row: any) => row.slug), kind);
 
     const isSought = params.kind === "sought";
     await AssociateCompanyModel.findByIdAndUpdate(companyId, {
@@ -2213,7 +2218,7 @@ export const getRegisterOptions = async (_req: Request, res: Response) => {
             DistrictModel.find({ isDeleted: { $ne: true } }).select("_id name state").sort({ name: 1 }).lean(),
             DivisionModel.find({ isDeleted: { $ne: true } }).select("_id name district").sort({ name: 1 }).lean(),
             CountryModel.find({ isDeleted: { $ne: true } }).select("_id name code").sort({ name: 1 }).lean(),
-            CompanyFunctionModel.find({ isActive: true }).select("_id name slug description orderIndex").sort({ orderIndex: 1, name: 1 }).lean(),
+            CompanyFunctionModel.find({ isActive: true }).select("_id name slug description availableIn orderIndex").sort({ orderIndex: 1, name: 1 }).lean(),
             CompanySubFunctionModel.find({ isActive: true }).select("_id functionId name slug description orderIndex").sort({ orderIndex: 1, name: 1 }).lean(),
         ]);
 

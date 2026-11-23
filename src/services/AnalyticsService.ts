@@ -19,7 +19,7 @@ export class AnalyticsService {
         globalCompanyFunctionComponents: 30_000,
     } as const;
     private static COMPANY_FUNCTION_TYPE_MAP: Record<string, string[]> = {
-        "sourcing": ["PROCUREMENT"],
+        "agritech-companies": [],
         "packaging": ["PACKAGING"],
         "testing": ["QUALITY_TESTING", "CERTIFICATION"],
         "warehouse-storage": ["WAREHOUSE"],

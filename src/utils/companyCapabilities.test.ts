@@ -6,8 +6,8 @@ import {
 } from "./companyCapabilities";
 
 describe("company capability normalization", () => {
-  it("keeps the eleven onboarding categories canonical", () => {
-    expect(CANONICAL_COMPANY_FUNCTION_SLUGS).toHaveLength(11);
+  it("keeps the twelve onboarding categories canonical", () => {
+    expect(CANONICAL_COMPANY_FUNCTION_SLUGS).toHaveLength(12);
     expect(normalizeCompanyFunctionSlugs(CANONICAL_COMPANY_FUNCTION_SLUGS)).toEqual(CANONICAL_COMPANY_FUNCTION_SLUGS);
   });
 
@@ -16,7 +16,7 @@ describe("company capability normalization", () => {
     expect(normalizeCompanyFunctionSlug("SELLING")).toBe("seller");
     expect(normalizeCompanyFunctionSlug("BUYING", "sought")).toBe("seller");
     expect(normalizeCompanyFunctionSlug("SELLING", "sought")).toBe("buyer");
-    expect(normalizeCompanyFunctionSlug("PROCUREMENT")).toBe("sourcing");
+    expect(normalizeCompanyFunctionSlug("PROCUREMENT")).toBe("");
     expect(normalizeCompanyFunctionSlug("QUALITY_TESTING")).toBe("testing");
     expect(normalizeCompanyFunctionSlug("WAREHOUSING")).toBe("warehouse-storage");
     expect(normalizeCompanyFunctionSlug("OCEAN_FREIGHT")).toBe("freight-forwarding");

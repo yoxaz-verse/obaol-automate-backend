@@ -22,6 +22,12 @@ const associateSchema = new mongoose.Schema(
         phoneSecondaryNational: { type: String, default: "" },
         associateInterests: [{ type: String, enum: ASSOCIATE_INTERESTS, default: [] }],
         associateCompany: { type: mongoose.Schema.Types.ObjectId, ref: "AssociateCompany" },
+        companyRole: {
+            type: String,
+            enum: ["SUPERVISOR", "MANAGER", "STAFF", "VIEWER"],
+            default: "STAFF",
+            index: true,
+        },
         hasCompany: { type: Boolean, default: false },
         companyMode: { type: String, enum: ["existing", "new", "none"], default: "none" },
         address: { type: String },

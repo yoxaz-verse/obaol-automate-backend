@@ -17,7 +17,6 @@ import { applyPaymentPlanDocUpdate, buildPaymentPlanFromTermId } from "../utils/
 import { FlowRuleModel } from "../database/models/flowRule";
 import { ensureDefaultFlowRules } from "../utils/flowRules";
 import { getCalculationConfig } from "../utils/calculationConfig";
-import { getOperatorPerspective, OperatorPerspective } from "../core/inquiry/inquiryAccessControl";
 import path from "path";
 import { DocumentExtractionJobModel } from "../database/models/documentExtractionJob";
 import { processDocumentExtraction } from "../services/documentExtractionService";
@@ -48,6 +47,32 @@ const normalizeRole = (value: unknown) => String(value || "").trim().toLowerCase
 const isAdminRole = (role: string) => role === "admin";
 const isOperatorRole = (role: string) => role === "operator" || role === "team";
 const isAssociateRole = (role: string) => role === "associate";
+const directAssignedCompanyIds = async (userId: unknown) => {
+  if (!Types.ObjectId.isValid(String(userId || ""))) return [] as Types.ObjectId[];
+  return AssociateCompanyModel.distinct("_id", {
+    assignedOperator: new Types.ObjectId(String(userId)),
+    isDeleted: { $ne: true },
+  }) as Promise<Types.ObjectId[]>;
+};
+const documentCompanyScope = (companyIds: Types.ObjectId[]) => ({
+  $or: [
+    { ownerCompanyId: { $in: companyIds } },
+    { "buyer.companyId": { $in: companyIds } },
+    { "seller.companyId": { $in: companyIds } },
+  ],
+});
+const documentMatchesCompanyIds = (doc: any, companyIds: Types.ObjectId[]) => {
+  const allowed = new Set(companyIds.map(String));
+  return [doc?.ownerCompanyId, doc?.buyer?.companyId, doc?.seller?.companyId].some((value) => allowed.has(String(value || "")));
+};
+const operatorCanAccessCompany = async (req: Request, companyId: unknown) => {
+  if (!Types.ObjectId.isValid(String(companyId || ""))) return false;
+  return Boolean(await AssociateCompanyModel.exists({
+    _id: companyId,
+    assignedOperator: req.user?.id,
+    isDeleted: { $ne: true },
+  }));
+};
 const round2 = (value: number) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
 const formatMoney = (value: unknown, currency = "INR") => `${currency} ${new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value || 0))}`;
 const documentLabelForWhatsapp = (value: unknown) => String(value || "Document").replace(/_/g, " ").toLowerCase().replace(/\b\w/g, letter => letter.toUpperCase());
@@ -208,6 +233,24 @@ const approvedAssociateCompany = async (req: Request, res: Response) => {
   return company;
 };
 
+const managedDocumentCompany = async (req: Request, res: Response, requestedCompanyId?: unknown) => {
+  const role = normalizeRole(req.user?.role);
+  if (isAssociateRole(role)) return approvedAssociateCompany(req, res);
+  if ((!isAdminRole(role) && !isOperatorRole(role)) || !Types.ObjectId.isValid(String(requestedCompanyId || ""))) {
+    res.status(400).json({ success: false, message: "A valid owner company is required." });
+    return null;
+  }
+  if (isOperatorRole(role) && !await operatorCanAccessCompany(req, requestedCompanyId)) {
+    res.status(403).json({ success: false, message: "This company is not assigned to you." });
+    return null;
+  }
+  const company: any = await AssociateCompanyModel.findOne({ _id: requestedCompanyId, isDeleted: { $ne: true } })
+    .select("name slug email phone address gstin logo registrationStatus")
+    .lean();
+  if (!company) res.status(404).json({ success: false, message: "Owner company not found." });
+  return company;
+};
+
 const snapshotParty = (row: any, associateId?: any) => ({
   associateId: associateId && Types.ObjectId.isValid(String(associateId)) ? associateId : null,
   companyId: row?._id && Types.ObjectId.isValid(String(row._id)) ? row._id : row?.linkedCompanyId || null,
@@ -289,7 +332,16 @@ const ownedCommercialDocument = async (req: Request, res: Response, includeInvit
   const role = normalizeRole(req.user?.role);
   let issuer: any = null;
   let documentFilter: any = { _id: req.params.id, isDeleted: { $ne: true } };
-  if (allowAdmin && (isAdminRole(role) || isOperatorRole(role))) {
+  if (isOperatorRole(role)) {
+    const owned: any = await TradeDocumentModel.findOne(documentFilter).select("ownerCompanyId buyer.companyId seller.companyId").lean();
+    const companyIds = await directAssignedCompanyIds(req.user?.id);
+    if (!owned || !documentMatchesCompanyIds(owned, companyIds)) {
+      res.status(403).json({ success: false, message: "Access denied." });
+      return null;
+    }
+    issuer = await AssociateCompanyModel.findById(owned.ownerCompanyId).select("name slug email phone address gstin logo");
+    documentFilter.ownerCompanyId = owned.ownerCompanyId;
+  } else if (allowAdmin && isAdminRole(role)) {
     const owned: any = await TradeDocumentModel.findOne(documentFilter).select("ownerCompanyId").lean();
     issuer = owned?.ownerCompanyId ? await AssociateCompanyModel.findById(owned.ownerCompanyId).select("name slug email phone address gstin logo") : null;
   } else {
@@ -431,21 +483,6 @@ const shouldAdvanceInquiryStage = (currentStage: string, nextStage: string, stag
   const nextOrder = stageOrder.get(String(nextStage || "").toUpperCase());
   if (currentOrder === undefined || nextOrder === undefined) return true;
   return nextOrder >= currentOrder;
-};
-
-const normalizeAudienceScope = (scope: any) => {
-  const normalized = String(scope || "SELLER_OBAOL").toUpperCase();
-  if (normalized === "BUYER_OBAOL") return "OBAOL_BUYER";
-  if (normalized === "OBAOL_BUYER") return "OBAOL_BUYER";
-  return "SELLER_OBAOL";
-};
-
-const canPerspectiveSeeAudience = (perspective: OperatorPerspective, scope: any) => {
-  if (perspective === "both") return true;
-  const normalizedScope = normalizeAudienceScope(scope);
-  if (perspective === "buyer") return normalizedScope === "OBAOL_BUYER";
-  if (perspective === "supplier") return normalizedScope === "SELLER_OBAOL";
-  return false;
 };
 
 const resolveObaolCompanyId = async (): Promise<Types.ObjectId | null> => {
@@ -597,6 +634,17 @@ const generateDocumentNumber = async (companyId: Types.ObjectId, docType: string
 };
 
 export class TradeDocumentController {
+  async listAccessibleCompanies(req: Request, res: Response, next: NextFunction) {
+    try {
+      const role = normalizeRole(req.user?.role);
+      if (!isAdminRole(role) && !isOperatorRole(role)) return res.status(403).json({ success: false, message: "Access denied." });
+      const query: any = { isDeleted: { $ne: true } };
+      if (isOperatorRole(role)) query.assignedOperator = req.user?.id;
+      const rows = await AssociateCompanyModel.find(query).select("name registrationStatus").sort({ name: 1 }).lean();
+      return res.json({ success: true, data: rows });
+    } catch (error) { next(error); }
+  }
+
   async readiness(req: Request, res: Response, next: NextFunction) {
     try {
       const type = String(req.query?.type || "").trim().toUpperCase();
@@ -704,7 +752,7 @@ export class TradeDocumentController {
         else if (!order.isExternal) return res.status(404).json({ success: false, message: "Order is missing its trade context." });
       }
       if (!enquiryId && (!orderId || (order?.isExternal && !order?.enquiry)) && STUDIO_TYPES.has(type)) {
-        const issuer = await approvedAssociateCompany(req, res);
+        const issuer = await managedDocumentCompany(req, res, req.body?.companyId);
         if (!issuer) return;
         const customerId = toObjectId(req.body?.customerId);
         const customer: any = customerId ? await CommercialCustomerModel.findOne({ _id: customerId, ownerCompanyId: issuer._id }).lean() : null;
@@ -953,23 +1001,19 @@ export class TradeDocumentController {
       const type = String(req.body?.type || "").toUpperCase();
       if (!STUDIO_TYPES.has(type)) return res.status(400).json({ success: false, message: "Choose a supported document type." });
 
-      let company: any = null;
-      if (isAssociateRole(role)) company = await approvedAssociateCompany(req, res);
-      else if ((isAdminRole(role) || isOperatorRole(role)) && Types.ObjectId.isValid(String(req.body?.companyId || ""))) {
-        company = await AssociateCompanyModel.findById(req.body.companyId).select("name slug email phone address gstin logo").lean();
-      }
-      if (!company) return res.status(400).json({ success: false, message: "A valid owner company is required." });
+      const company: any = await managedDocumentCompany(req, res, req.body?.companyId);
+      if (!company) return;
       const orderId = toObjectId(req.body?.orderId);
       let linkedOrder: any = null;
       if (req.body?.orderId && !orderId) return res.status(400).json({ success: false, message: "A valid order is required." });
       if (orderId) {
         linkedOrder = await OrderModel.findById(orderId).select("associateCompanyId participantCompanyIds externalCreatedBy enquiry").lean();
         if (!linkedOrder) return res.status(404).json({ success: false, message: "Order not found." });
-        if (!isAdminRole(role) && !isOperatorRole(role)) {
+        if (!isAdminRole(role)) {
           const companyId = String(company._id);
           const allowedCompany = [linkedOrder.associateCompanyId, ...(linkedOrder.participantCompanyIds || [])].some((value: any) => String(value || "") === companyId);
           const allowedCreator = String(linkedOrder.externalCreatedBy || "") === String(req.user?.id || "");
-          if (!allowedCompany && !allowedCreator) return res.status(403).json({ success: false, message: "You do not have access to attach documents to this order." });
+          if (!allowedCompany && !(isAssociateRole(role) && allowedCreator)) return res.status(403).json({ success: false, message: "You do not have access to attach documents to this order." });
         }
       }
       const customerId = toObjectId(req.body?.customerId);
@@ -1013,7 +1057,9 @@ export class TradeDocumentController {
     try {
       const job: any = await DocumentExtractionJobModel.findOne({ _id: req.params.jobId }).lean();
       if (!job) return res.status(404).json({ success: false, message: "Extraction job not found." });
-      if (!isAdminRole(normalizeRole(req.user?.role)) && String(job.requestedBy) !== String(req.user?.id)) return res.status(403).json({ success: false, message: "Access denied." });
+      const extractionRole = normalizeRole(req.user?.role);
+      const extractionAllowed = isAdminRole(extractionRole) || String(job.requestedBy) === String(req.user?.id) || (isOperatorRole(extractionRole) && await operatorCanAccessCompany(req, job.ownerCompanyId));
+      if (!extractionAllowed) return res.status(403).json({ success: false, message: "Access denied." });
       return res.json({ success: true, data: job });
     } catch (error) { next(error); }
   }
@@ -1022,7 +1068,9 @@ export class TradeDocumentController {
     try {
       const job: any = await DocumentExtractionJobModel.findOne({ _id: req.params.jobId }).select("+rawText");
       if (!job) return res.status(404).json({ success: false, message: "Extraction job not found." });
-      if (!isAdminRole(normalizeRole(req.user?.role)) && String(job.requestedBy) !== String(req.user?.id)) return res.status(403).json({ success: false, message: "Access denied." });
+      const confirmRole = normalizeRole(req.user?.role);
+      const confirmAllowed = isAdminRole(confirmRole) || String(job.requestedBy) === String(req.user?.id) || (isOperatorRole(confirmRole) && await operatorCanAccessCompany(req, job.ownerCompanyId));
+      if (!confirmAllowed) return res.status(403).json({ success: false, message: "Access denied." });
       if (!["REVIEW_REQUIRED", "FAILED"].includes(job.status)) return res.status(409).json({ success: false, message: "Extraction is not ready for review." });
       const patch: any = { extractionStatus: "COMPLETED", extractionReviewedAt: new Date(), extractionReviewedBy: req.user?.id, documentData: req.body?.documentData || {}, terms: req.body?.terms || {}, auditEvents: [] };
       if (req.body?.buyer) patch.buyer = req.body.buyer;
@@ -1041,7 +1089,9 @@ export class TradeDocumentController {
     try {
       const job: any = await DocumentExtractionJobModel.findById(req.params.jobId);
       if (!job) return res.status(404).json({ success: false, message: "Extraction job not found." });
-      if (!isAdminRole(normalizeRole(req.user?.role)) && String(job.requestedBy) !== String(req.user?.id)) return res.status(403).json({ success: false, message: "Access denied." });
+      const retryRole = normalizeRole(req.user?.role);
+      const retryAllowed = isAdminRole(retryRole) || String(job.requestedBy) === String(req.user?.id) || (isOperatorRole(retryRole) && await operatorCanAccessCompany(req, job.ownerCompanyId));
+      if (!retryAllowed) return res.status(403).json({ success: false, message: "Access denied." });
       if (job.status !== "FAILED") return res.status(409).json({ success: false, message: "Only failed extraction jobs can be retried." });
       job.status = "QUEUED"; job.error = ""; job.startedAt = null; job.completedAt = null; await job.save();
       await TradeDocumentModel.findByIdAndUpdate(job.documentId, { extractionStatus: "QUEUED" });
@@ -1055,7 +1105,10 @@ export class TradeDocumentController {
       const doc: any = await TradeDocumentModel.findById(req.params.id).lean();
       if (!doc || (!doc.objectKey && !doc.extractionJobId)) return res.status(404).json({ success: false, message: "File not found." });
       const role = normalizeRole(req.user?.role);
-      if (!isAdminRole(role) && String(doc.createdBy || doc.uploadedBy) !== String(req.user?.id)) {
+      if (isOperatorRole(role)) {
+        const companyIds = await directAssignedCompanyIds(req.user?.id);
+        if (!documentMatchesCompanyIds(doc, companyIds)) return res.status(403).json({ success: false, message: "Access denied." });
+      } else if (!isAdminRole(role) && String(doc.createdBy || doc.uploadedBy) !== String(req.user?.id)) {
         const associate: any = isAssociateRole(role) ? await AssociateModel.findById(req.user?.id).select("associateCompany").lean() : null;
         const sameCompany = associate?.associateCompany && [doc.ownerCompanyId, doc.buyer?.companyId, doc.seller?.companyId].some((value: any) => String(value || "") === String(associate.associateCompany));
         if (!sameCompany) return res.status(403).json({ success: false, message: "Access denied." });
@@ -1076,7 +1129,11 @@ export class TradeDocumentController {
         const associate: any = await AssociateModel.findById(userId).select("associateCompany").lean();
         if (!associate?.associateCompany) return res.json({ success: true, data: { total: 0, drafts: 0, pendingVerification: 0, shared: 0, extractionReview: 0 } });
         query.$or = [{ ownerCompanyId: associate.associateCompany }, { "buyer.companyId": associate.associateCompany }, { "seller.companyId": associate.associateCompany }];
-      } else if (!isAdminRole(role) && !isOperatorRole(role)) return res.status(403).json({ success: false, message: "Access denied." });
+      } else if (isOperatorRole(role)) {
+        const companyIds = await directAssignedCompanyIds(userId);
+        if (!companyIds.length) return res.json({ success: true, data: { total: 0, drafts: 0, pendingVerification: 0, shared: 0, extractionReview: 0 } });
+        Object.assign(query, documentCompanyScope(companyIds));
+      } else if (!isAdminRole(role)) return res.status(403).json({ success: false, message: "Access denied." });
       const [total, drafts, pendingVerification, shared, extractionReview] = await Promise.all([
         TradeDocumentModel.countDocuments(query), TradeDocumentModel.countDocuments({ ...query, status: "DRAFT" }),
         TradeDocumentModel.countDocuments({ ...query, verifiedStatus: "PENDING", sourceMode: "UPLOADED" }),
@@ -1107,7 +1164,7 @@ export class TradeDocumentController {
       if (type) query.type = type;
       if (enquiryId) query.enquiryId = enquiryId;
       if (orderId) query.orderId = orderId;
-      if (companyId) query["seller.companyId"] = companyId;
+      if (companyId) query.$and = [...(query.$and || []), { $or: [{ ownerCompanyId: companyId }, { "buyer.companyId": companyId }, { "seller.companyId": companyId }] }];
       if (customerId) query.customerId = customerId;
       if ((from && !Number.isNaN(from.getTime())) || (to && !Number.isNaN(to.getTime()))) {
         query.issueDate = {};
@@ -1118,29 +1175,14 @@ export class TradeDocumentController {
       if (isAdminRole(role)) {
         // full access
       } else if (isOperatorRole(role)) {
-        const assignedInquiries = await InquiryModel.find({
-          $or: [
-            { dealCloserOperatorId: new Types.ObjectId(userId) },
-            { supplierOperatorId: new Types.ObjectId(userId) },
-            { handlerOperatorId: new Types.ObjectId(userId) },
-          ],
-          isDeleted: { $ne: true },
-        })
-          .select("_id dealCloserOperatorId supplierOperatorId handlerOperatorId")
-          .lean();
-        const perspectiveByInquiryId = new Map<string, OperatorPerspective>();
-        for (const inquiry of assignedInquiries) {
-          const inquiryId = String((inquiry as any)?._id || "");
-          if (!inquiryId) continue;
-          perspectiveByInquiryId.set(inquiryId, getOperatorPerspective(inquiry as any, userId));
-        }
-        if (perspectiveByInquiryId.size === 0) {
+        const companyIds = await directAssignedCompanyIds(userId);
+        if (!companyIds.length) {
           return res.status(200).json({
             success: true,
             data: { data: [], total: 0, page, limit },
           });
         }
-        query.enquiryId = { $in: Array.from(perspectiveByInquiryId.keys()).map((id) => new Types.ObjectId(id)) };
+        query.$and = [...(query.$and || []), documentCompanyScope(companyIds)];
       } else if (isAssociateRole(role)) {
         const associate: any = await AssociateModel.findById(userId).select("associateCompany").lean();
         const associateCompanyId = associate?.associateCompany && Types.ObjectId.isValid(String(associate.associateCompany)) ? new Types.ObjectId(String(associate.associateCompany)) : null;
@@ -1163,28 +1205,7 @@ export class TradeDocumentController {
       ]);
 
       let filteredRows = rows;
-      if (isOperatorRole(role)) {
-        const inquiryIds = Array.from(
-          new Set((rows || []).map((row: any) => String((row as any)?.enquiryId || "")).filter(Boolean))
-        );
-        const inquiries = await InquiryModel.find({
-          _id: { $in: inquiryIds.map((id) => new Types.ObjectId(id)) },
-        })
-          .select("_id dealCloserOperatorId supplierOperatorId handlerOperatorId")
-          .lean();
-        const perspectiveByInquiryId = new Map<string, OperatorPerspective>();
-        for (const inquiry of inquiries) {
-          const inquiryId = String((inquiry as any)?._id || "");
-          if (!inquiryId) continue;
-          perspectiveByInquiryId.set(inquiryId, getOperatorPerspective(inquiry as any, userId));
-        }
-        filteredRows = (rows || []).filter((row: any) => {
-          const inquiryId = String((row as any)?.enquiryId || "");
-          if (!inquiryId) return false;
-          const perspective = perspectiveByInquiryId.get(inquiryId) || "none";
-          return canPerspectiveSeeAudience(perspective, (row as any)?.audienceScope);
-        });
-      } else if (isAssociateRole(role)) {
+      if (isAssociateRole(role)) {
         const docTypes = Array.from(new Set((rows || []).map((row: any) => String(row.type || ""))));
         const rules = await DocumentRuleModel.find({
           docType: { $in: docTypes },
@@ -1238,20 +1259,8 @@ export class TradeDocumentController {
       if (isAdminRole(role)) {
         // ok
       } else if (isOperatorRole(role)) {
-        const enquiryId = String((doc as any)?.enquiryId || "");
-        if (!enquiryId || !Types.ObjectId.isValid(enquiryId)) {
-          return res.status(403).json({ success: false, message: "Access denied." });
-        }
-        const inquiry = await InquiryModel.findById(enquiryId)
-          .select("_id dealCloserOperatorId supplierOperatorId handlerOperatorId")
-          .lean();
-        if (!inquiry) {
-          return res.status(403).json({ success: false, message: "Access denied." });
-        }
-        const perspective = getOperatorPerspective(inquiry as any, userId);
-        if (perspective === "none" || !canPerspectiveSeeAudience(perspective, (doc as any)?.audienceScope)) {
-          return res.status(403).json({ success: false, message: "Access denied." });
-        }
+        const companyIds = await directAssignedCompanyIds(userId);
+        if (!documentMatchesCompanyIds(doc, companyIds)) return res.status(403).json({ success: false, message: "Access denied." });
       } else if (isAssociateRole(role)) {
         const buyerId = String((doc as any)?.buyer?.associateId || "");
         const sellerId = String((doc as any)?.seller?.associateId || "");
@@ -1315,7 +1324,7 @@ export class TradeDocumentController {
   async update(req: Request, res: Response, next: NextFunction) {
     try {
       const role = normalizeRole(req.user?.role);
-      const isPrivileged = isAdminRole(role) || isOperatorRole(role);
+      let isPrivileged = isAdminRole(role);
 
       const id = req.params.id;
       if (!Types.ObjectId.isValid(String(id))) {
@@ -1324,6 +1333,11 @@ export class TradeDocumentController {
 
       const existing = await TradeDocumentModel.findById(id).lean();
       if (!existing || (existing as any).isDeleted) return res.status(404).json({ success: false, message: "Document not found." });
+      if (isOperatorRole(role)) {
+        const companyIds = await directAssignedCompanyIds(req.user?.id);
+        if (!documentMatchesCompanyIds(existing, companyIds)) return res.status(403).json({ success: false, message: "Access denied." });
+        isPrivileged = true;
+      }
       if ((existing as any)?.gst?.filingLockedAt) return res.status(409).json({ success: false, code: "GST_INVOICE_LOCKED", message: "This invoice is included in a filed GST return. Create a credit/debit note or amendment instead." });
 
       const standaloneOwner = isAssociateRole(role) && String((existing as any)?.ownerCompanyId || "") && String((existing as any)?.status || "") === "DRAFT"

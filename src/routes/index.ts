@@ -211,6 +211,9 @@ router.use(`${prefix}/operators`, operatorHierarchyRoutes);
 router.use(`${prefix}/commissions`, commissionRoutes);
 router.use(`${prefix}/associate-referrals`, associateReferralRoutes);
 
+import companyMemberRoutes from "./v1/companyMemberRoutes";
+router.use(`${prefix}/company-governance`, companyMemberRoutes);
+
 
 // Catalog Management (Associate)
 import catalogRoutes from "./v1/catalogRoutes";

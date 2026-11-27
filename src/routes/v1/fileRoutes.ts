@@ -1,7 +1,8 @@
 import { Router } from "express";
 import multer from "multer";
-import authenticateToken from "../../middlewares/auth";
+import authenticateToken, { optionallyAuthenticateToken } from "../../middlewares/auth";
 import FileModel from "../../database/models/file";
+import { AssociateCompanyModel } from "../../database/models/associateCompany";
 import { deleteObject, getObjectStream, putObject } from "../../services/objectStorageService";
 
 const router = Router();
@@ -27,12 +28,15 @@ router.post("/", authenticateToken, upload.single("file"), async (req, res, next
   } catch (error) { next(error); }
 });
 
-router.get("/:id", authenticateToken, async (req, res, next) => {
+router.get("/:id", optionallyAuthenticateToken, async (req, res, next) => {
   try {
     const row: any = await FileModel.findById(req.params.id).lean();
     if (!row) return res.status(404).json({ success: false, message: "File not found." });
     const isAdmin = String(req.user?.role || "").toLowerCase() === "admin";
-    if (!isAdmin && row.uploadedBy && String(row.uploadedBy) !== String(req.user?.id || "")) return res.status(403).json({ success: false, message: "Access denied." });
+    const isOwner = Boolean(req.user?.id && row.uploadedBy && String(row.uploadedBy) === String(req.user.id));
+    const publicUrl = `/v1/web/upload/${row._id}`;
+    const isPublicCompanyBrand = Boolean(await AssociateCompanyModel.exists({ $or: [{ logo: publicUrl }, { banner: publicUrl }], isDeleted: { $ne: true } }));
+    if (!isAdmin && !isOwner && !isPublicCompanyBrand) return res.status(403).json({ success: false, message: "Access denied." });
     if (!row.objectKey) return res.status(404).json({ success: false, message: "Stored file is unavailable." });
     res.type(row.mimeType || "application/octet-stream"); res.setHeader("Content-Disposition", `inline; filename="${String(row.fileName).replace(/["\r\n]/g, "")}"`);
     return (await getObjectStream(row.objectKey)).pipe(res);

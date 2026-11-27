@@ -31,6 +31,7 @@ import { inventoryReservationNotificationPostWriteHook, inventoryReservationPreR
 import { orderInventoryReservationHook } from "./orderInventoryReservationHook";
 import { enquiryInventoryReservationHook } from "./enquiryInventoryReservationHook";
 import { associateCompanyDirectoryFiltersHook } from "./associateCompanyDirectoryFiltersHook";
+import { associateGovernanceWriteHook, companyGovernanceWriteHook } from "./companyGovernanceHooks";
 import { variantRateClassificationPreReadHook, variantRateClassificationPreWriteHook } from "./productClassificationHook";
 import { variantRateLifecyclePreWriteHook } from "./variantRateLifecycleHook";
 import { variantRateListingLockPreWriteHook } from "./variantRateListingLockHook";
@@ -124,11 +125,14 @@ export const registerAllHooks = () => {
     HookDispatcher.registerPreWrite("company-functions", companyFunctionMasterWriteHook);
     HookDispatcher.registerPreWrite("company-sub-functions", companySubFunctionMasterWriteHook);
     HookDispatcher.registerPreWrite("company-function-mappings", companyFunctionMappingWriteHook);
-    HookDispatcher.registerPreWrite("associates", operatorAssociateCreatePreWriteHook);
+    HookDispatcher.registerPreWrite("associates", async (payload, mode, id, req) => {
+        const nextPayload = await operatorAssociateCreatePreWriteHook(payload, mode, id, req);
+        return associateGovernanceWriteHook(nextPayload, mode, id, req);
+    });
     HookDispatcher.registerPreWrite("associate-companies", async (payload, mode, id, req) => {
         let nextPayload = await operatorCompanyCreatePreWriteHook(payload, mode, id, req);
         nextPayload = await associateCompanyPendingLabPreWriteHook(nextPayload, mode, id, req);
-        return nextPayload;
+        return companyGovernanceWriteHook(nextPayload, mode, id, req);
     });
     HookDispatcher.registerPreWrite("operators", operatorMentorValidationHook);
     HookDispatcher.registerPreWrite("orders", async (payload, mode, id, req) => {

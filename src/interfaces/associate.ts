@@ -13,6 +13,7 @@ export interface IAssociate {
   phoneSecondaryNational?: string;
   associateInterests?: string[];
   associateCompany?: Types.ObjectId | string | null; // Assuming this is stored as the ID of the AssociateCompany
+  companyRole?: "SUPERVISOR" | "MANAGER" | "STAFF" | "VIEWER";
   hasCompany?: boolean;
   companyMode?: "existing" | "new" | "none";
   address?: string;
@@ -66,6 +67,7 @@ export interface ICreateAssociate {
   phoneSecondaryNational?: string;
   associateInterests?: string[];
   associateCompany?: Types.ObjectId | string | null; // ID of the AssociateCompany
+  companyRole?: "SUPERVISOR" | "MANAGER" | "STAFF" | "VIEWER";
   designation?: Types.ObjectId | string | null;
   hasCompany?: boolean;
   companyMode?: "existing" | "new" | "none";
@@ -120,6 +122,7 @@ export interface IUpdateAssociate {
   associateInterests?: string[];
   designation?: Types.ObjectId | string | null;
   associateCompany?: Types.ObjectId | string | null; // ID of the AssociateCompany
+  companyRole?: "SUPERVISOR" | "MANAGER" | "STAFF" | "VIEWER";
   hasCompany?: boolean;
   companyMode?: "existing" | "new" | "none";
   address?: string;

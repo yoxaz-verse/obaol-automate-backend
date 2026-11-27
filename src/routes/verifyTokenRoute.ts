@@ -8,6 +8,7 @@ import { CustomerSupportAgentModel } from "../database/models/customerSupportAge
 import { CompanyApprovalAccess, resolveAssociateCompanyApproval } from "../utils/companyApprovalAccess";
 import { accountVerificationStatus } from "../utils/accountVerification";
 import { AdminModel } from "../database/models/admin";
+import { permissionsForCompanyRole, type CompanyRole } from "../utils/companyRoles";
 
 const verifyTokenRoute = Router();
 
@@ -31,10 +32,12 @@ verifyTokenRoute.get("/", authenticateToken, async (req: any, res) => {
   let supportAgent: any = null;
   let admin: any = null;
   let companyApproval: CompanyApprovalAccess | null = null;
+  let companyRole: CompanyRole | null = null;
+  let companyPermissions: string[] = [];
 
   if (roleLower === "associate" || roleLower === "customer") {
     associate = await AssociateModel.findById(req.user.id)
-      .select("name email phone profilePicture isEmailVerified isPhoneVerified associateCompany dashboardTutorialStatus onboardingComplete registrationStatus reviewNotes approvalRequestedAt createdAt")
+      .select("name email phone profilePicture isEmailVerified isPhoneVerified associateCompany companyRole dashboardTutorialStatus onboardingComplete registrationStatus reviewNotes approvalRequestedAt createdAt")
       .lean();
     associateCompanyId = associate?.associateCompany ? String(associate.associateCompany) : null;
     dashboardTutorialStatus = associate?.dashboardTutorialStatus || "PENDING";
@@ -64,8 +67,14 @@ verifyTokenRoute.get("/", authenticateToken, async (req: any, res) => {
 
   if (associateCompanyId) {
     const company = await AssociateCompanyModel.findById(associateCompanyId)
-      .select("providedCapabilities soughtCapabilities providedCapabilityPriorities soughtCapabilityPriorities")
+      .select("supervisor providedCapabilities soughtCapabilities providedCapabilityPriorities soughtCapabilityPriorities")
       .lean();
+    if (associate) {
+      companyRole = String((company as any)?.supervisor || "") === String(associate._id || req.user.id)
+        ? "SUPERVISOR"
+        : (["MANAGER", "STAFF", "VIEWER"].includes(String(associate.companyRole)) ? associate.companyRole : "STAFF");
+      companyPermissions = permissionsForCompanyRole(companyRole as CompanyRole);
+    }
     providedCapabilities = normalizeCompanyFunctionSlugs((company as any)?.providedCapabilities);
     soughtCapabilities = normalizeCompanyFunctionSlugs((company as any)?.soughtCapabilities, "sought");
     providedCapabilityPriorities = ((company as any)?.providedCapabilityPriorities || []).map(String);
@@ -88,6 +97,8 @@ verifyTokenRoute.get("/", authenticateToken, async (req: any, res) => {
         : null,
       isAvailable: supportAgent?.isAvailable ?? undefined,
       associateCompanyId,
+      companyRole,
+      companyPermissions,
       companyCapabilitiesConfigured,
       providedCapabilities,
       soughtCapabilities,

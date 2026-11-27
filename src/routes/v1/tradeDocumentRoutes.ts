@@ -9,6 +9,7 @@ const controller = new TradeDocumentController();
 
 router.get("/customers", authenticateToken, controller.listCustomers.bind(controller));
 router.get("/recipient-directory", authenticateToken, controller.listRecipientDirectory.bind(controller));
+router.get("/companies", authenticateToken, controller.listAccessibleCompanies.bind(controller));
 router.post("/customers", authenticateToken, controller.createCustomer.bind(controller));
 router.patch("/customers/:id", authenticateToken, controller.updateCustomer.bind(controller));
 router.get("/summary", authenticateToken, controller.summary.bind(controller));

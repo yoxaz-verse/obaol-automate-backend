@@ -7,6 +7,7 @@ import { CompanyGovernanceAuditModel } from "../database/models/companyGovernanc
 import { requireCompanyPermission } from "../utils/companyRoles";
 import { finalizeApprovedCompanyMembership } from "../services/companyMembershipRequestService";
 import { sendOperationalNotificationEmail } from "../utils/mailer";
+import { notifyCompanyMembershipApprovers } from "../services/companyMembershipNotificationService";
 
 const fail = (res: Response, status: number, message: string) => res.status(status).json({ success: false, message });
 const isAdmin = (req: Request) => String(req.user?.role || "").toLowerCase() === "admin";
@@ -25,7 +26,7 @@ export async function getMyMembershipRequest(req: Request, res: Response, next: 
 
 export async function createMyMembershipRequest(req: Request, res: Response, next: NextFunction) {
   try {
-    const associate: any = await AssociateModel.findById(req.user?.id).select("associateCompany registrationStatus isActive isDeleted").lean();
+    const associate: any = await AssociateModel.findById(req.user?.id).select("name associateCompany registrationStatus isActive isDeleted").lean();
     if (!associate || associate.isDeleted || !associate.isActive || associate.registrationStatus !== "APPROVED") return fail(res, 403, "An approved Associate account is required.");
     if (associate.associateCompany) return fail(res, 409, "Your account already belongs to a company.");
     const company: any = await AssociateCompanyModel.findOne({ _id: req.body?.companyId, registrationStatus: "APPROVED", isApproved: true, isDeleted: { $ne: true } }).select("_id name").lean();
@@ -34,12 +35,7 @@ export async function createMyMembershipRequest(req: Request, res: Response, nex
     if (active) return fail(res, 409, "You already have an active company request.");
     const row: any = await CompanyMembershipRequestModel.create({ requesterId: associate._id, companyId: company._id, requestedRole: "STAFF" });
     await CompanyGovernanceAuditModel.create({ companyId: company._id, actorId: associate._id, targetId: row._id, action: "MEMBERSHIP_REQUEST_CREATED", details: { requestedRole: "STAFF" } });
-    const companyWithSupervisor: any = await AssociateCompanyModel.findById(company._id).select("supervisor").lean();
-    const approvers: any[] = await AssociateModel.find({ associateCompany: company._id, isActive: true, isDeleted: { $ne: true }, $or: [{ _id: companyWithSupervisor?.supervisor }, { companyRole: "MANAGER" }] }).select("email").lean();
-    await Promise.allSettled(approvers.filter((item) => item.email).map((item) => sendOperationalNotificationEmail({
-      toEmail: item.email, title: "New company membership request", moduleLabel: "Company members",
-      summary: `An approved Associate requested allocation to ${company.name}.`, route: "/dashboard/company", reference: "Requested role: STAFF",
-    })));
+    await notifyCompanyMembershipApprovers({ requestId: row._id, companyId: company._id, requesterId: associate._id, requesterName: String(associate.name || "An approved Associate") }).catch(() => undefined);
     return res.status(201).json({ success: true, data: row });
   } catch (error: any) {
     if (error?.code === 11000) return fail(res, 409, "You already have an active company request.");
@@ -62,7 +58,7 @@ export async function cancelMyMembershipRequest(req: Request, res: Response, nex
 export async function listCompanyMembershipRequests(req: Request, res: Response, next: NextFunction) {
   try {
     const actor = await requireCompanyPermission(String(req.user?.id || ""), "company:members");
-    const rows = await requestQuery().where({ companyId: actor.company._id, status: String(req.query.status || "PENDING").toUpperCase() }).sort({ createdAt: 1 }).lean();
+    const rows = await requestQuery().where({ companyId: actor.company._id, status: String(req.query.status || "PENDING").toUpperCase() }).sort({ createdAt: -1 }).lean();
     return res.json({ success: true, data: rows });
   } catch (error) { next(error); }
 }

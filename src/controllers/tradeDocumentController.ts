@@ -42,6 +42,7 @@ import { SignatureModel } from "../database/models/signature";
 import { consumeAuthorizationIntent } from "../services/authorizationIntentService";
 import { sensitiveDocumentPayload } from "../utils/sensitiveDocumentAuthorization";
 import { buildQuotationSignatureWarning, MissingQuotationSignature } from "../utils/quotationSignatureDisclosure";
+import { effectiveDocumentStatus, normalizeDocumentStatus } from "../utils/documentStatus";
 
 const normalizeRole = (value: unknown) => String(value || "").trim().toLowerCase();
 const isAdminRole = (role: string) => role === "admin";
@@ -466,7 +467,7 @@ const computeTotals = (ratePerKg: number, commissionPerKg: number, quantityMT: n
   return { qtyKg, subtotal, commissionTotal, grandTotal };
 };
 
-const normalizeDocStatus = (value: unknown) => String(value || "").trim().toUpperCase();
+const normalizeDocStatus = normalizeDocumentStatus;
 
 const resolveInquiryStageForDocument = (enquiry: any, docType: string, docStatus: string) => {
   const status = normalizeDocStatus(docStatus);
@@ -1400,10 +1401,11 @@ export class TradeDocumentController {
           const discountAmount = round2(Number(req.body?.discountAmount || 0));
           return { lineItems: items, documentData, totals: { currency: String(req.body?.currency || (existing as any)?.totals?.currency || "INR").toUpperCase(), subtotal, commissionTotal: 0, taxAmount, discountAmount, grandTotal: round2(subtotal + taxAmount - discountAmount) }, terms: { paymentTerms: String(req.body?.terms || ""), deliveryTerms: String(req.body?.deliveryTerms || ""), termsAndConditions: String(req.body?.termsAndConditions || ""), notes: String(req.body?.notes || "") }, issueDate: req.body?.issueDate || (existing as any).issueDate, validUntil: req.body?.validUntil || null, dueDate: req.body?.dueDate || null, auditEvents: [...((existing as any).auditEvents || []), { action: "DRAFT_UPDATED", actorId: req.user?.id || null, actorRole: role }] };
         })() : {};
-      if (["BILL_OF_LADING", "AIR_WAYBILL"].includes(String((existing as any).type || "")) && String((existing as any).sourceMode || "") !== "UPLOADED" && normalizeDocStatus(updatePayload.status) !== "DRAFT") {
+      const nextStatus = effectiveDocumentStatus(updatePayload.status, (existing as any).status);
+      if (["BILL_OF_LADING", "AIR_WAYBILL"].includes(String((existing as any).type || "")) && String((existing as any).sourceMode || "") !== "UPLOADED" && nextStatus !== "DRAFT") {
         return res.status(409).json({ success: false, message: "OBAOL-generated transport documents must remain drafts. Upload the carrier-issued original for verification." });
       }
-      if (normalizeDocStatus(updatePayload.status) !== "DRAFT" && normalizeDocStatus((existing as any).status) === "DRAFT") {
+      if (nextStatus !== "DRAFT" && normalizeDocStatus((existing as any).status) === "DRAFT") {
         return res.status(409).json({ success: false, code: "SENSITIVE_ACTION_ENDPOINT_REQUIRED", message: "Issue this draft through the protected issue action." });
       }
       if (req.body?.fileUrl !== undefined) {

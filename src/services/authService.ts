@@ -56,9 +56,10 @@ import {
 } from "../utils/preAuthGuard";
 import { CIN_REGEX, GST_REGEX, IEC_REGEX, hasValidGstinChecksum, normalizeCompanyIdentifier } from "../utils/companyIdentifiers";
 import { verifyGstinProof } from "./gstinLookupService";
-import { sendCompanyRegistrationNoticeEmail, sendOperationalNotificationEmail } from "../utils/mailer";
+import { sendCompanyRegistrationNoticeEmail } from "../utils/mailer";
 import { CompanyMembershipRequestModel } from "../database/models/companyMembershipRequest";
 import { CompanyGovernanceAuditModel } from "../database/models/companyGovernanceAudit";
+import { notifyCompanyMembershipApprovers } from "./companyMembershipNotificationService";
 
 const resolveGstVerification = async (company: any, gstin: string) => {
     if (!gstin) return { gstVerificationStatus: "UNVERIFIED" };
@@ -1631,21 +1632,9 @@ export const registerAssociate = async (req: Request, res: Response) => {
                 requestedRole: "STAFF",
             });
             await CompanyGovernanceAuditModel.create({ companyId: associateCompanyId, actorId: newAssociate._id, targetId: membershipRequest._id, action: "MEMBERSHIP_REQUEST_CREATED", details: { requestedRole: "STAFF" } });
-            const requestedCompany: any = await AssociateCompanyModel.findById(associateCompanyId).select("name supervisor").lean();
-            const approvers: any[] = await AgentModel.find({
-                associateCompany: associateCompanyId,
-                isActive: true,
-                isDeleted: { $ne: true },
-                $or: [{ _id: requestedCompany?.supervisor }, { companyRole: "MANAGER" }],
-            }).select("email").lean();
-            await Promise.allSettled(approvers.filter((item) => item.email).map((item) => sendOperationalNotificationEmail({
-                toEmail: item.email,
-                title: "New company membership request",
-                moduleLabel: "Company members",
-                summary: `${newAssociate.name} requested allocation to ${requestedCompany?.name || "your company"}.`,
-                route: "/dashboard/company",
-                reference: "Requested role: STAFF",
-            })));
+            await notifyCompanyMembershipApprovers({ requestId: membershipRequest._id, companyId: associateCompanyId, requesterId: newAssociate._id, requesterName: String(newAssociate.name || name) }).catch((error: any) => {
+                logger.warn("Company membership approver notification failed", { requestId: String(membershipRequest._id), error: error?.message || String(error) });
+            });
         }
 
         if (createdCompanyId) {

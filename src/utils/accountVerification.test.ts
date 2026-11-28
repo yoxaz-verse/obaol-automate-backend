@@ -10,10 +10,10 @@ afterEach(() => {
 });
 
 describe("accountVerificationStatus", () => {
-  it("requires both channels for full verification", () => {
+  it("treats verified email as full verification for operators", () => {
     const status = accountVerificationStatus({ email: "person@example.com", phone: "+919876543210", isEmailVerified: true, isPhoneVerified: false }, "Operator");
-    expect(status.fullyVerified).toBe(false);
-    expect(status.requiredNextChannel).toBe("whatsapp");
+    expect(status.fullyVerified).toBe(true);
+    expect(status.requiredNextChannel).toBeNull();
     expect(status.maskedEmail).toBe("pe***@example.com");
     expect(status.maskedPhone.endsWith("3210")).toBe(true);
   });
@@ -25,11 +25,11 @@ describe("accountVerificationStatus", () => {
     expect(status.verificationRequired).toBe(false);
   });
 
-  it("hard-gates new accounts from the configured rollout", () => {
+  it("does not phone-gate new operators from the configured rollout", () => {
     process.env.ACCOUNT_VERIFICATION_ROLLOUT_AT = "2025-01-01T00:00:00.000Z";
     process.env.ACCOUNT_VERIFICATION_GRACE_DAYS = "30";
     const status = accountVerificationStatus({ createdAt: "2025-01-02T00:00:00.000Z", isEmailVerified: true, isPhoneVerified: false }, "Operator");
-    expect(status.verificationRequired).toBe(true);
+    expect(status.verificationRequired).toBe(false);
     expect(status.verificationGraceEndsAt).toBe("2025-01-01T00:00:00.000Z");
   });
 

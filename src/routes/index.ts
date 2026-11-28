@@ -220,6 +220,8 @@ import catalogRoutes from "./v1/catalogRoutes";
 router.use(`${prefix}/catalog`, catalogRoutes);
 import catalogModerationRoutes from "./v1/catalogModerationRoutes";
 router.use(`${prefix}/catalog-moderation`, catalogModerationRoutes);
+import tradeScoreRoutes from "./v1/tradeScoreRoutes";
+router.use(`${prefix}/trade-score`, tradeScoreRoutes);
 
 // Company Metrics
 import { CompanyController } from "../controllers/CompanyController";

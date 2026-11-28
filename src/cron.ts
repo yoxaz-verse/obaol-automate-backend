@@ -4,6 +4,7 @@ import { requeueUnavailableSupportChats } from "./services/supportChatService";
 import { synchronizeAllProductBiddingLifecycles } from "./services/productBiddingService";
 import { synchronizeServiceRequirements } from "./services/serviceMarketplaceService";
 import { reconcileActiveEWayBills } from "./services/eWayBillService";
+import { rebuildAllTradeScores } from "./services/tradeScoreService";
 
 type ScheduledTask = ReturnType<typeof cron.schedule>;
 
@@ -38,8 +39,12 @@ export const startCronJobs = async () => {
     try { await reconcileActiveEWayBills(); }
     catch (err) { logger.error("E-way bill reconciliation cron error:", err); }
   });
+  const tradeScoreRebuildTask = cron.schedule("15 2 * * *", async () => {
+    try { logger.info(`Recalculated Trade Scores for ${await rebuildAllTradeScores()} company(s).`); }
+    catch (err) { logger.error("Trade Score rebuild cron error:", err); }
+  });
 
-  scheduledTasks = [supportChatRequeueTask, productBiddingLifecycleTask, serviceMarketplaceLifecycleTask, eWayBillReconciliationTask];
+  scheduledTasks = [supportChatRequeueTask, productBiddingLifecycleTask, serviceMarketplaceLifecycleTask, eWayBillReconciliationTask, tradeScoreRebuildTask];
   logger.info(`Started ${scheduledTasks.length} scheduled background jobs.`);
 };
 

@@ -32,6 +32,7 @@ import { DistrictModel } from "../database/models/district";
 import { UnLoCodeModel } from "../database/models/unLoCode";
 import { UnLoCodeFunctionsModel } from "../database/models/unLoCodeFunction";
 import { AssociateCompanyModel } from "../database/models/associateCompany";
+import { assertTradeEntitlement, calculateTradeScore } from "../services/tradeScoreService";
 import { AssociateModel } from "../database/models/associate";
 import { InventoryModel } from "../database/models/inventory";
 import { InventoryReservationModel } from "../database/models/inventoryReservation";
@@ -641,6 +642,14 @@ export class InquiryController {
             }
 
             const isImport = String(req.body?.sourceType || "").toUpperCase() === "IMPORT" || Boolean(req.body?.importListingId);
+            if (roleLower === "associate") {
+                const buyer: any = await AssociateModel.findById(normalizedBuyerAssociateId).select("associateCompany").lean();
+                if (buyer?.associateCompany) {
+                    const companyAssociates = await AssociateModel.find({ associateCompany: buyer.associateCompany, isDeleted: { $ne: true } }).distinct("_id");
+                    const activeDealCount = await InquiryModel.countDocuments({ buyerAssociateId: { $in: companyAssociates }, status: { $nin: ["COMPLETED", "CANCELLED", "REJECTED"] } });
+                    await assertTradeEntitlement(String(buyer.associateCompany), "trading.concurrent_deal_limit", { currentCount: activeDealCount });
+                }
+            }
             // Create inquiry
             const inquiry = await InquiryModel.create({
                 productId: normalizedProductId,
@@ -683,6 +692,8 @@ export class InquiryController {
             }
             if (roleLower === "associate") {
                 await AssociateReferralService.activateForAssociate(req.user!.id, "INQUIRY_CREATED", inquiry._id);
+                const creator: any = await AssociateModel.findById(req.user!.id).select("associateCompany").lean();
+                if (creator?.associateCompany) await calculateTradeScore(String(creator.associateCompany), "INQUIRY_CREATED");
             }
 
             // Log creation event

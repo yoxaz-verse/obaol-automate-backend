@@ -924,7 +924,6 @@ export const authenticateGoogle = async (req: Request, res: Response) => {
             const socialPhone = suppliedSocialPhone
                 ? normalizePhoneInput({ rawPhone: suppliedSocialPhone, rawCountryCode: req.body?.phoneCountryCode })
                 : { e164: DRAFT_PHONE_E164, countryCode: DRAFT_PHONE_COUNTRY, national: DRAFT_PHONE_NATIONAL };
-            if (role === "Operator" && (!socialPhone.e164 || socialPhone.national.length < 7)) return res.status(400).json({ success: false, message: "A valid WhatsApp number with country code is required." });
             if (suppliedSocialPhone) {
                 const phoneOwner = await Promise.all([OperatorModel.exists({ phone: socialPhone.e164, isDeleted: { $ne: true } }), AgentModel.exists({ phone: socialPhone.e164, isDeleted: { $ne: true } })]);
                 if (phoneOwner.some(Boolean)) return res.status(409).json({ success: false, code: "ACCOUNT_EXISTS", message: "An account already uses this mobile number. Please sign in." });
@@ -1066,10 +1065,15 @@ export const authenticateApple = async (req: Request, res: Response) => {
 
         if (existingRole) return res.status(409).json({ success: false, code: "ACCOUNT_EXISTS", message: "An account already exists for this email. Please sign in." });
         if (!applePayload.email_verified) return res.status(400).json({ success: false, code: "EMAIL_NOT_VERIFIED", message: "Apple did not provide a verified email." });
-        const applePhone = normalizePhoneInput({ rawPhone: req.body?.phone, rawCountryCode: req.body?.phoneCountryCode });
-        if (!applePhone.e164 || applePhone.national.length < 7) return res.status(400).json({ success: false, message: "A valid WhatsApp number with country code is required." });
-        const applePhoneOwner = await Promise.all([OperatorModel.exists({ phone: applePhone.e164, isDeleted: { $ne: true } }), AgentModel.exists({ phone: applePhone.e164, isDeleted: { $ne: true } })]);
-        if (applePhoneOwner.some(Boolean)) return res.status(409).json({ success: false, code: "ACCOUNT_EXISTS", message: "An account already uses this mobile number. Please sign in." });
+        const suppliedApplePhone = String(req.body?.phone || "").trim();
+        const applePhone = suppliedApplePhone
+            ? normalizePhoneInput({ rawPhone: suppliedApplePhone, rawCountryCode: req.body?.phoneCountryCode })
+            : { e164: DRAFT_PHONE_E164, countryCode: DRAFT_PHONE_COUNTRY, national: DRAFT_PHONE_NATIONAL };
+        if (role === "Associate" && (!suppliedApplePhone || !applePhone.e164 || applePhone.national.length < 7)) return res.status(400).json({ success: false, message: "A valid mobile number with country code is required." });
+        if (suppliedApplePhone) {
+            const applePhoneOwner = await Promise.all([OperatorModel.exists({ phone: applePhone.e164, isDeleted: { $ne: true } }), AgentModel.exists({ phone: applePhone.e164, isDeleted: { $ne: true } })]);
+            if (applePhoneOwner.some(Boolean)) return res.status(409).json({ success: false, code: "ACCOUNT_EXISTS", message: "An account already uses this mobile number. Please sign in." });
+        }
         const displayName = suppliedName || deriveDisplayName(email);
         const generatedPassword = generateRandomPassword();
         if (role === "Operator") {
@@ -1680,7 +1684,7 @@ export const startOnboarding = async (req: Request, res: Response) => {
     try {
         const emailRaw = String(req.body?.email || "").trim().toLowerCase();
         const role = String(req.body?.role || "").trim();
-        const requireDualVerification = (role === "Operator" || (role === "Associate" && featureFlags.associateWhatsappIntegration)) && Boolean(String(process.env.ACCOUNT_VERIFICATION_ROLLOUT_AT || "").trim());
+        const requireDualVerification = role === "Associate" && featureFlags.associateWhatsappIntegration && Boolean(String(process.env.ACCOUNT_VERIFICATION_ROLLOUT_AT || "").trim());
         const suppliedPhone = String(req.body?.phone || "").trim();
         const normalizedPhone = suppliedPhone
             ? normalizePhoneInput({ rawPhone: suppliedPhone, rawCountryCode: req.body?.phoneCountryCode })
@@ -1708,8 +1712,8 @@ export const startOnboarding = async (req: Request, res: Response) => {
             CustomerSupportAgentModel.findOne({ email: emailRaw }).select("_id").lean(),
             OperatorModel.findOne({ email: emailRaw }).select("_id onboardingComplete authProvider registrationSource createdAt isEmailVerified registrationStatus reviewNotes isActive isDeleted").lean(),
             AgentModel.findOne({ email: emailRaw }).select("_id onboardingComplete authProvider registrationSource createdAt isEmailVerified registrationStatus reviewNotes isActive isDeleted").lean(),
-            OperatorModel.findOne({ phone: normalizedPhone.e164, isDeleted: { $ne: true } }).select("_id").lean(),
-            AgentModel.findOne({ phone: normalizedPhone.e164, isDeleted: { $ne: true } }).select("_id").lean(),
+            suppliedPhone ? OperatorModel.findOne({ phone: normalizedPhone.e164, isDeleted: { $ne: true } }).select("_id").lean() : Promise.resolve(null),
+            suppliedPhone ? AgentModel.findOne({ phone: normalizedPhone.e164, isDeleted: { $ne: true } }).select("_id").lean() : Promise.resolve(null),
         ]);
 
         const isDraftWithinWindow = (user: any) => {
@@ -2136,10 +2140,6 @@ export const completeOnboarding = async (req: Request, res: Response) => {
             const verifiedEmail = await hasVerifiedOnboardingEmail(operator, "Operator", email);
             if (!verifiedEmail.ok) {
                 return res.status(400).json({ success: false, message: verifiedEmail.message });
-            }
-            if (String(process.env.ACCOUNT_VERIFICATION_ROLLOUT_AT || "").trim()) {
-                const verifiedPhone = hasVerifiedOnboardingPhone(operator, phone, phoneCountryCode, phoneNational);
-                if (!verifiedPhone.ok) return res.status(400).json({ success: false, message: verifiedPhone.message });
             }
             const locationGeoType = String(geoType || "INDIAN").toUpperCase() === "INTERNATIONAL" ? "INTERNATIONAL" : "INDIAN";
             if (locationGeoType === "INDIAN" && (!state || !district)) {

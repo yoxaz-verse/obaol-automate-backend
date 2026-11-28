@@ -12,6 +12,7 @@ import { ProductVariantModel } from "../database/models/productVariant";
 import { assertVariantRateEligible } from "../services/catalogModeration.service";
 import { getCatalogHierarchyOptions, normalizeCatalogName, searchCatalogProducts } from "../services/catalog/catalogHierarchy.service";
 import { createCatalogTemplate, importCatalogRows, parseCatalogWorkbook } from "../services/catalog/catalogImport.service";
+import { assertTradeEntitlement, calculateTradeScore } from "../services/tradeScoreService";
 
 export class CatalogController {
 
@@ -125,6 +126,11 @@ export class CatalogController {
             const hasLinkedCompany = Boolean((associate as any)?.associateCompany);
             const associateIsApproved =
                 String((associate as any)?.registrationStatus || "").toUpperCase() === "APPROVED";
+            if (associateIsApproved && (associate as any).associateCompany) {
+                const liveCount = await CatalogItemModel.countDocuments({ associateCompanyId: (associate as any).associateCompany, isLive: true });
+                await assertTradeEntitlement(String((associate as any).associateCompany), "selling.publish", { currentCount: liveCount });
+                await assertTradeEntitlement(String((associate as any).associateCompany), "selling.live_listing_limit", { currentCount: liveCount });
+            }
             const isOwnRate = String((baseRate as any)?.associate || "") === String(associateId);
             if (!hasLinkedCompany && isOwnRate) {
                 const guardedError: any = new Error(
@@ -187,6 +193,7 @@ export class CatalogController {
                     "LIVE_SUPPLY",
                     newItem[0]._id
                 );
+                await calculateTradeScore(String((associate as any).associateCompany), "LISTING_PUBLISHED");
             }
 
             res.status(201).json({
@@ -219,6 +226,11 @@ export class CatalogController {
 
             if (!item) {
                 return res.status(404).json({ success: false, message: "Item not found" });
+            }
+            if (isLive === true && !item.isLive && item.associateCompanyId) {
+                const liveCount = await CatalogItemModel.countDocuments({ associateCompanyId: item.associateCompanyId, isLive: true });
+                await assertTradeEntitlement(String(item.associateCompanyId), "selling.publish", { currentCount: liveCount });
+                await assertTradeEntitlement(String(item.associateCompanyId), "selling.live_listing_limit", { currentCount: liveCount });
             }
 
             // Update fields if provided
@@ -260,6 +272,7 @@ export class CatalogController {
             }
             if (associateIsApproved && item.isLive) {
                 await AssociateReferralService.activateForAssociate(associateId, "LIVE_SUPPLY", item._id);
+                if (item.associateCompanyId) await calculateTradeScore(String(item.associateCompanyId), "LISTING_UPDATED");
             }
 
             res.status(200).json({

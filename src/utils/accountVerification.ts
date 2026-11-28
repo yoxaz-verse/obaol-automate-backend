@@ -13,8 +13,9 @@ const maskPhone = (value: string) => {
 export const accountVerificationStatus = (user: any, role?: string) => {
   const emailVerified = user?.isEmailVerified === true;
   const phoneVerified = user?.isPhoneVerified === true;
-  const associate = String(role || user?.role || "").toLowerCase() === "associate";
-  const fullyVerified = associate && !featureFlags.associateWhatsappIntegration ? emailVerified : emailVerified && phoneVerified;
+  const authRole = String(role || user?.role || "").toLowerCase();
+  const emailOnlyRole = authRole === "operator" || (authRole === "associate" && !featureFlags.associateWhatsappIntegration);
+  const fullyVerified = emailOnlyRole ? emailVerified : emailVerified && phoneVerified;
   const rolloutRaw = String(process.env.ACCOUNT_VERIFICATION_ROLLOUT_AT || "").trim();
   const rolloutAt = rolloutRaw ? new Date(rolloutRaw) : null;
   const validRollout = rolloutAt && !Number.isNaN(rolloutAt.getTime()) ? rolloutAt : null;

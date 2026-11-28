@@ -105,10 +105,11 @@ const authenticateToken = async (req: Request, res: Response, next: NextFunction
 
     if (["associate", "operator", "team"].includes(String(decoded.role || "").toLowerCase())) {
       const model: any = String(decoded.role || "").toLowerCase() === "associate" ? AssociateModel : OperatorModel;
-      const account: any = await model.findById(decoded.id).select("email phone companyRole isActive isDeleted isEmailVerified isPhoneVerified createdAt").lean();
+      const account: any = await model.findById(decoded.id).select("email phone associateCompany companyRole isActive isDeleted isEmailVerified isPhoneVerified createdAt").lean();
       if (!account || account.isDeleted || account.isActive === false) {
         return res.status(403).json({ success: false, code: "ACCOUNT_INACTIVE", message: "This account is inactive. Contact your company supervisor or OBAOL support." });
       }
+      if (String(decoded.role || "").toLowerCase() === "associate") req.user.associateCompany = account.associateCompany ? String(account.associateCompany) : null;
       const originalPath = String(req.originalUrl || req.path || "");
       const isReadRequest = ["GET", "HEAD", "OPTIONS"].includes(req.method);
       const viewerWriteException = ["/logout", "/support", "/verification/"].some((part) => originalPath.includes(part));

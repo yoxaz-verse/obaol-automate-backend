@@ -20,6 +20,7 @@ import {
   authenticateGoogle,
   authenticateApple,
   getEmailStatus,
+  identifyAuthEmail,
   startOnboarding,
   completeOnboarding,
 } from "../services/authService";
@@ -47,6 +48,7 @@ const authRoute = Router();
 
 authRoute.post("/", authLoginLimiter, authenticateUser);
 authRoute.post("/unified/password", authLoginLimiter, authenticateUnifiedUser);
+authRoute.post("/identify", authLoginLimiter, identifyAuthEmail);
 authRoute.post("/register", authRegisterLimiter, registerAssociate);
 authRoute.post("/google", authRegisterLimiter, authenticateGoogle);
 authRoute.post("/apple", authRegisterLimiter, authenticateApple);

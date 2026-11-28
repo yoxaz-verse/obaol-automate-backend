@@ -56,7 +56,9 @@ import {
 } from "../utils/preAuthGuard";
 import { CIN_REGEX, GST_REGEX, IEC_REGEX, hasValidGstinChecksum, normalizeCompanyIdentifier } from "../utils/companyIdentifiers";
 import { verifyGstinProof } from "./gstinLookupService";
-import { sendCompanyRegistrationNoticeEmail } from "../utils/mailer";
+import { sendCompanyRegistrationNoticeEmail, sendOperationalNotificationEmail } from "../utils/mailer";
+import { CompanyMembershipRequestModel } from "../database/models/companyMembershipRequest";
+import { CompanyGovernanceAuditModel } from "../database/models/companyGovernanceAudit";
 
 const resolveGstVerification = async (company: any, gstin: string) => {
     if (!gstin) return { gstVerificationStatus: "UNVERIFIED" };
@@ -814,6 +816,38 @@ export const getEmailStatus = async (req: Request, res: Response) => {
     }
 };
 
+export const identifyAuthEmail = async (req: Request, res: Response) => {
+    try {
+        const email = String(req.body?.email || "").trim().toLowerCase();
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return res.status(400).json({ success: false, code: "INVALID_EMAIL", message: "Enter a valid email address." });
+        }
+
+        const [admin, projectManager, inventoryManager, supportAgent, operator, associate] = await Promise.all([
+            AdminModel.findOne({ email }).select("_id").lean(),
+            ProjectManagerModel.findOne({ email }).select("_id").lean(),
+            InventoryManagerModel.findOne({ email }).select("_id").lean(),
+            CustomerSupportAgentModel.findOne({ email }).select("_id").lean(),
+            OperatorModel.findOne({ email, isDeleted: { $ne: true } }).select("_id onboardingComplete").lean(),
+            AgentModel.findOne({ email, isDeleted: { $ne: true } }).select("_id onboardingComplete").lean(),
+        ]);
+
+        const publicAccount: any = operator || associate;
+        const staffAccount = admin || projectManager || inventoryManager || supportAgent;
+        const next = publicAccount
+            ? (publicAccount.onboardingComplete === true ? "SIGN_IN" : "RESUME_ONBOARDING")
+            : staffAccount
+                ? "SIGN_IN"
+                : "SELECT_ROLE";
+
+        res.setHeader("Cache-Control", "no-store");
+        return res.json({ success: true, next });
+    } catch (error: any) {
+        logger.warn("Email-first auth identification failed", { error: error?.message || error });
+        return res.status(500).json({ success: false, code: "AUTH_UNAVAILABLE", message: "Sign-in is temporarily unavailable." });
+    }
+};
+
 export const authenticateGoogle = async (req: Request, res: Response) => {
     try {
         const idToken = String(req.body?.idToken || "").trim();
@@ -869,7 +903,7 @@ export const authenticateGoogle = async (req: Request, res: Response) => {
             const model: any = role === "Operator" ? OperatorModel : AgentModel;
             const user: any = await model.findOne({ email });
             if (!user) {
-                return res.status(404).json({ success: false, message: "Account not found. Please sign up." });
+                return res.status(404).json({ success: false, code: "ACCOUNT_NOT_FOUND", email, message: "Choose an account type to continue." });
             }
 
             const roleLower = String(role || "").toLowerCase();
@@ -1272,7 +1306,8 @@ export const registerAssociate = async (req: Request, res: Response) => {
                         message: "Selected company was not found."
                     });
                 }
-                linkedCompanyId = existingCompany._id;
+                // Selecting an existing company is a request, never authorization.
+                linkedCompanyId = null;
             } else if (companyMode === "new") {
                 const companyName = String(company?.name || "").trim();
                 const companyEmail = String(company?.email || "").trim().toLowerCase();
@@ -1563,8 +1598,8 @@ export const registerAssociate = async (req: Request, res: Response) => {
             associateInterests: normalizedAssociateInterests,
             designation: designationId || undefined,
             associateCompany: linkedCompanyId || null,
-            hasCompany: shouldLinkCompany,
-            companyMode: shouldLinkCompany ? (companyMode === "new" ? "new" : "existing") : "none",
+            hasCompany: Boolean(linkedCompanyId),
+            companyMode: linkedCompanyId ? (companyMode === "new" ? "new" : "existing") : "none",
             address: !shouldLinkCompany ? String(associateAddress).trim() : undefined,
             geoType: !shouldLinkCompany ? finalAssociateGeoType : undefined,
             country: !shouldLinkCompany && finalAssociateGeoType === "INTERNATIONAL" ? resolvedAssociateCountryId : undefined,
@@ -1588,6 +1623,30 @@ export const registerAssociate = async (req: Request, res: Response) => {
             registrationSource: "SELF_REGISTERED",
             assignedOperator: assignedOperatorId || undefined,
         });
+
+        if (shouldLinkCompany && companyMode === "existing") {
+            const membershipRequest: any = await CompanyMembershipRequestModel.create({
+                requesterId: newAssociate._id,
+                companyId: associateCompanyId,
+                requestedRole: "STAFF",
+            });
+            await CompanyGovernanceAuditModel.create({ companyId: associateCompanyId, actorId: newAssociate._id, targetId: membershipRequest._id, action: "MEMBERSHIP_REQUEST_CREATED", details: { requestedRole: "STAFF" } });
+            const requestedCompany: any = await AssociateCompanyModel.findById(associateCompanyId).select("name supervisor").lean();
+            const approvers: any[] = await AgentModel.find({
+                associateCompany: associateCompanyId,
+                isActive: true,
+                isDeleted: { $ne: true },
+                $or: [{ _id: requestedCompany?.supervisor }, { companyRole: "MANAGER" }],
+            }).select("email").lean();
+            await Promise.allSettled(approvers.filter((item) => item.email).map((item) => sendOperationalNotificationEmail({
+                toEmail: item.email,
+                title: "New company membership request",
+                moduleLabel: "Company members",
+                summary: `${newAssociate.name} requested allocation to ${requestedCompany?.name || "your company"}.`,
+                route: "/dashboard/company",
+                reference: "Requested role: STAFF",
+            })));
+        }
 
         if (createdCompanyId) {
             await AssociateCompanyModel.updateOne(

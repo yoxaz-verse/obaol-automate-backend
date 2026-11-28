@@ -58,6 +58,8 @@ const isAllowedRestrictedMutation = (req: Request, associateId: string) => {
   if (/\/notifications\/(mark-section-read|read-all|[^/]+\/read)$/.test(path)) return true;
   if (/\/support\/(conversations|availability)/.test(path)) return true;
   if (/\/associates\/onboarding\/tutorial$/.test(path)) return true;
+  if (/\/company-governance\/membership-request\/mine\/[^/]+$/.test(path) && req.method === "DELETE") return true;
+  if (/\/company-governance\/membership-request\/mine$/.test(path) && req.method === "POST") return true;
   return new RegExp(`/associates/${associateId}$`).test(path) && ["PATCH", "PUT"].includes(req.method);
 };
 

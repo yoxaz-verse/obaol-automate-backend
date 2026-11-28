@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import mongoose from "mongoose";
+import { finalizeApprovedMembershipsForAssociate } from "../services/companyMembershipRequestService";
 import { AssociateModel } from "../database/models/associate";
 import { AssociateCompanyModel } from "../database/models/associateCompany";
 import { AssociateReferralService } from "../services/associateReferral.service";
@@ -390,6 +391,7 @@ export class ApprovalController {
         return res.status(404).json({ success: false, message: "Associate not found." });
       }
       if (action === "APPROVE") {
+        await finalizeApprovedMembershipsForAssociate(id);
         const associateRow = await AssociateModel.findById(id).select("_id associateCompany").lean();
         await this.activateDraftListings({
           adminId: String(req.user?.id || ""),

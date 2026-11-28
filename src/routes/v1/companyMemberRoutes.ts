@@ -1,11 +1,17 @@
 import { Router } from "express";
 import authenticateToken from "../../middlewares/auth";
 import { acceptCompanyInvitation, cancelCompanyInvitation, inspectCompanyInvitation, inviteCompanyMember, listCompanyMembers, transferCompanySupervision, updateCompanyBranding, updateCompanyMember } from "../../controllers/companyMemberController";
+import { cancelMyMembershipRequest, createMyMembershipRequest, getMyMembershipRequest, listCompanyMembershipRequests, reviewCompanyMembershipRequest } from "../../controllers/companyMembershipRequestController";
 
 const router = Router();
 router.get("/invitations/:token", inspectCompanyInvitation);
 router.post("/invitations/:token/accept", acceptCompanyInvitation);
 router.get("/members", authenticateToken, listCompanyMembers);
+router.get("/membership-request/mine", authenticateToken, getMyMembershipRequest);
+router.post("/membership-request/mine", authenticateToken, createMyMembershipRequest);
+router.delete("/membership-request/mine/:id", authenticateToken, cancelMyMembershipRequest);
+router.get("/membership-requests", authenticateToken, listCompanyMembershipRequests);
+router.patch("/membership-requests/:id", authenticateToken, reviewCompanyMembershipRequest);
 router.post("/members/invitations", authenticateToken, inviteCompanyMember);
 router.delete("/members/invitations/:id", authenticateToken, cancelCompanyInvitation);
 router.patch("/members/:id", authenticateToken, updateCompanyMember);

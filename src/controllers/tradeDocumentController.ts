@@ -1247,6 +1247,7 @@ export class TradeDocumentController {
 
   async getById(req: Request, res: Response, next: NextFunction) {
     try {
+      res.setHeader("Cache-Control", "private, no-store, max-age=0");
       const role = normalizeRole(req.user?.role);
       const userId = String(req.user?.id || "").trim();
       const id = req.params.id;

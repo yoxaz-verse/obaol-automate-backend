@@ -80,6 +80,9 @@ describe("canonical standalone trade documents", () => {
     const savedDraft = await api.patch(`${base}/${id}`).set("Authorization", `Bearer ${seller.token}`).send({ items: [{ description: "Cardamom", quantity: 3, unit: "KG", unitPrice: 100, taxRate: 5 }] });
     expect(savedDraft.status).toBe(200);
     expect(savedDraft.body.data.status).toBe("DRAFT");
+    const detail = await api.get(`${base}/${id}`).set("Authorization", `Bearer ${seller.token}`);
+    expect(detail.headers["cache-control"]).toContain("private");
+    expect(detail.headers["cache-control"]).toContain("no-store");
     const bypassedIssue = await api.patch(`${base}/${id}`).set("Authorization", `Bearer ${seller.token}`).send({ status: "SENT" });
     expect(bypassedIssue.status).toBe(409);
     expect(bypassedIssue.body.code).toBe("SENSITIVE_ACTION_ENDPOINT_REQUIRED");

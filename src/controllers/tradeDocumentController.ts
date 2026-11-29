@@ -1340,6 +1340,9 @@ export class TradeDocumentController {
         isPrivileged = true;
       }
       if ((existing as any)?.gst?.filingLockedAt) return res.status(409).json({ success: false, code: "GST_INVOICE_LOCKED", message: "This invoice is included in a filed GST return. Create a credit/debit note or amendment instead." });
+      if (req.body?.status !== undefined && normalizeDocStatus((existing as any).status) === "DRAFT" && normalizeDocStatus(req.body.status) !== "DRAFT") {
+        return res.status(409).json({ success: false, code: "SENSITIVE_ACTION_ENDPOINT_REQUIRED", message: "Issue this draft through the protected issue action." });
+      }
 
       const standaloneOwner = isAssociateRole(role) && String((existing as any)?.ownerCompanyId || "") && String((existing as any)?.status || "") === "DRAFT"
         ? await approvedAssociateCompany(req, res)

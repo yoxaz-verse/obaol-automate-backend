@@ -72,6 +72,19 @@ describe("canonical standalone trade documents", () => {
     expect((await api.post(`${base}/${invoiceId}/email`).set("Authorization", `Bearer ${seller.token}`).send({})).status).toBe(410);
   });
 
+  it("saves ordinary draft edits but rejects issue transitions through the update endpoint", async () => {
+    const seller = await companyUser("Draft owner");
+    const customer = await api.post(`${base}/customers`).set("Authorization", `Bearer ${seller.token}`).send({ name: "External Buyer", contactName: "Buyer", email: "draft-buyer@example.com", billingAddress: "External Road" });
+    const created = await api.post(base).set("Authorization", `Bearer ${seller.token}`).send({ type: "INVOICE", customerId: customer.body.data._id, items: [{ description: "Cardamom", quantity: 2, unit: "KG", unitPrice: 100, taxRate: 5 }] });
+    const id = created.body.data._id;
+    const savedDraft = await api.patch(`${base}/${id}`).set("Authorization", `Bearer ${seller.token}`).send({ items: [{ description: "Cardamom", quantity: 3, unit: "KG", unitPrice: 100, taxRate: 5 }] });
+    expect(savedDraft.status).toBe(200);
+    expect(savedDraft.body.data.status).toBe("DRAFT");
+    const bypassedIssue = await api.patch(`${base}/${id}`).set("Authorization", `Bearer ${seller.token}`).send({ status: "SENT" });
+    expect(bypassedIssue.status).toBe(409);
+    expect(bypassedIssue.body.code).toBe("SENSITIVE_ACTION_ENDPOINT_REQUIRED");
+  });
+
   it("only exposes direct referrals and supports all Document Studio formats", async () => {
     const owner = await companyUser("Owner");
     const referred = await companyUser("Referred", owner.company._id);

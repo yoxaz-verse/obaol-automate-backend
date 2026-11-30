@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("../src/core/hooks", () => ({ registerAllHooks: vi.fn() }));
 vi.mock("../src/routes", () => ({ default: express.Router() }));
 
-import app, { getReadinessStatus } from "../src/app";
+import app, { buildVersion, getReadinessStatus } from "../src/app";
 
 describe("health endpoints", () => {
   it("reports the process as live without requiring MongoDB", async () => {
@@ -21,6 +21,7 @@ describe("health endpoints", () => {
       ready: false,
       body: {
         status: "not_ready",
+        build: buildVersion,
         dependencies: { mongodb: "disconnected" },
       },
     });

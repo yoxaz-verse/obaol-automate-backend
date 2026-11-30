@@ -19,7 +19,9 @@ RUN npm run build
 FROM node:24-alpine
 
 WORKDIR /app
+ARG APP_BUILD_SHA=unknown
 ENV NODE_ENV=production
+ENV APP_BUILD_SHA=$APP_BUILD_SHA
 ENV CHROMIUM_PATH=/usr/bin/chromium-browser
 
 # Canonical document preview/PDF renderer. puppeteer-core does not download a

@@ -18,12 +18,26 @@ import { workflowRealtime } from "./middlewares/workflowRealtime";
 const app = express();
 app.use(requestContext);
 
+export const buildVersion = String(
+  process.env.APP_BUILD_SHA ||
+    process.env.GIT_COMMIT_SHA ||
+    process.env.SOURCE_VERSION ||
+    process.env.npm_package_version ||
+    "development"
+).slice(0, 64);
+
+app.use((_req, res, next) => {
+  res.setHeader("X-OBAOL-Backend-Build", buildVersion);
+  next();
+});
+
 export const getReadinessStatus = (mongoReadyState: number) => {
   const ready = mongoReadyState === 1;
   return {
     ready,
     body: {
       status: ready ? "ready" : "not_ready",
+      build: buildVersion,
       dependencies: { mongodb: ready ? "connected" : "disconnected" },
     },
   };

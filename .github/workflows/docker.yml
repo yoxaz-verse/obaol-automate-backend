@@ -32,4 +32,6 @@ jobs:
         with:
           context: .
           push: true
+          build-args: |
+            APP_BUILD_SHA=${{ github.sha }}
           tags: ghcr.io/yoxaz-verse/obaol-automate-backend:latest

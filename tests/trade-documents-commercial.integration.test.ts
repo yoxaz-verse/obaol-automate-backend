@@ -72,17 +72,26 @@ describe("canonical standalone trade documents", () => {
     expect((await api.post(`${base}/${invoiceId}/email`).set("Authorization", `Bearer ${seller.token}`).send({})).status).toBe(410);
   });
 
-  it("saves ordinary draft edits but rejects issue transitions through the update endpoint", async () => {
+  it("saves repeated edits to the same draft but rejects issue transitions through the update endpoint", async () => {
     const seller = await companyUser("Draft owner");
     const customer = await api.post(`${base}/customers`).set("Authorization", `Bearer ${seller.token}`).send({ name: "External Buyer", contactName: "Buyer", email: "draft-buyer@example.com", billingAddress: "External Road" });
     const created = await api.post(base).set("Authorization", `Bearer ${seller.token}`).send({ type: "INVOICE", customerId: customer.body.data._id, items: [{ description: "Cardamom", quantity: 2, unit: "KG", unitPrice: 100, taxRate: 5 }] });
     const id = created.body.data._id;
-    const savedDraft = await api.patch(`${base}/${id}`).set("Authorization", `Bearer ${seller.token}`).send({ items: [{ description: "Cardamom", quantity: 3, unit: "KG", unitPrice: 100, taxRate: 5 }] });
+    const savedDraft = await api.patch(`${base}/${id}`).set("Authorization", `Bearer ${seller.token}`).send({ terms: "Net 15", deliveryTerms: "Ex works", items: [{ description: "Cardamom", quantity: 3, unit: "KG", unitPrice: 100, taxRate: 5 }] });
     expect(savedDraft.status).toBe(200);
     expect(savedDraft.body.data.status).toBe("DRAFT");
-    const detail = await api.get(`${base}/${id}`).set("Authorization", `Bearer ${seller.token}`);
-    expect(detail.headers["cache-control"]).toContain("private");
-    expect(detail.headers["cache-control"]).toContain("no-store");
+    const firstReload = await api.get(`${base}/${id}`).set("Authorization", `Bearer ${seller.token}`);
+    expect(firstReload.headers["cache-control"]).toContain("private");
+    expect(firstReload.headers["cache-control"]).toContain("no-store");
+    expect(firstReload.body.data).toMatchObject({ status: "DRAFT", terms: { paymentTerms: "Net 15", deliveryTerms: "Ex works" } });
+    expect(firstReload.body.data.items[0].quantity).toBe(3);
+
+    const savedAgain = await api.patch(`${base}/${id}`).set("Authorization", `Bearer ${seller.token}`).send({ terms: "Net 45", deliveryTerms: "Delivered", items: [{ description: "Cardamom", quantity: 4, unit: "KG", unitPrice: 100, taxRate: 5 }] });
+    expect(savedAgain.status).toBe(200);
+    expect(savedAgain.body.data).toMatchObject({ status: "DRAFT", terms: { paymentTerms: "Net 45", deliveryTerms: "Delivered" } });
+    const secondReload = await api.get(`${base}/${id}`).set("Authorization", `Bearer ${seller.token}`);
+    expect(secondReload.body.data).toMatchObject({ status: "DRAFT", terms: { paymentTerms: "Net 45", deliveryTerms: "Delivered" } });
+    expect(secondReload.body.data.items[0].quantity).toBe(4);
     const bypassedIssue = await api.patch(`${base}/${id}`).set("Authorization", `Bearer ${seller.token}`).send({ status: "SENT" });
     expect(bypassedIssue.status).toBe(409);
     expect(bypassedIssue.body.code).toBe("SENSITIVE_ACTION_ENDPOINT_REQUIRED");

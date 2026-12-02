@@ -56,6 +56,7 @@ import { normalizeCompanyFunctionSlugs, requestTypeToCapabilityAliases } from ".
 import { getOperatorCompanyScope } from "../core/hooks/operatorScope";
 import {
     getExecutionSubflowType,
+    executionOpportunityPermissions,
     isActiveExecutionBiddingPhase,
     isPositiveFiniteBid,
     MAX_BID_NOTE_LENGTH,
@@ -2729,7 +2730,7 @@ export class InquiryController {
             }
 
             const inquiries = await InquiryModel.find(filters)
-                .select("enquiryCode productId productVariant executionContext workflowStage status supplierOperatorId dealCloserOperatorId handlerOperatorId executionInquiries createdAt")
+                .select("enquiryCode productId productVariant executionContext workflowStage status buyerAssociateId sellerAssociateId mediatorAssociateId supplierOperatorId dealCloserOperatorId handlerOperatorId executionInquiries createdAt")
                 .populate([
                     { path: "productId", select: "name" },
                     { path: "executionInquiries.candidateProviders", select: "name providedCapabilities district state country" },
@@ -2783,6 +2784,7 @@ export class InquiryController {
                     const ownBid = bids.find((bid: any) => String(bid?.company?._id || bid?.company || "") === companyId) || null;
                     const awardedBid = bids.find((bid: any) => String(bid?.status || "").toUpperCase() === "AWARDED") || null;
                     const operatorView = isAdmin || isOperator;
+                    const canViewCommercialInquiry = canAccessInquiry(inquiry as any, context);
                     opportunities.push({
                         id: `${inquiry._id}:${type}:${task.details?.segmentKey || "default"}`,
                         taskId: String(task._id || ""),
@@ -2808,6 +2810,7 @@ export class InquiryController {
                         committedProvider: task.committedProvider || null,
                         awardedAmount: awardedBid?.amount ?? null,
                         awardedNote: awardedBid?.note || null,
+                        permissions: executionOpportunityPermissions(phase, isCandidate, canViewCommercialInquiry),
                         bidCount: bids.length,
                         createdAt: task.createdAt || null,
                         updatedAt: bids.reduce((latest: Date | null, bid: any) => {

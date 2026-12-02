@@ -182,40 +182,65 @@ export class ProductBiddingController {
     const mode = String(req.query.mode || "buyer");
     const sellerView = String(req.query.view || "available").toLowerCase();
     if (mode === "seller" && !["available", "participating", "history"].includes(sellerView)) return fail(res, 400, "Seller view must be available, participating, or history.");
+    let sellerCompanyId = who?.companyId || "";
+    if (mode === "seller" && roleOf(req) !== "associate") {
+      sellerCompanyId = String(req.query.sellerCompanyId || "");
+      if (!isId(sellerCompanyId)) return fail(res, 400, "Select a seller company to preview purchase opportunities.");
+      const previewCompany = await AssociateCompanyModel.exists({ _id: sellerCompanyId, isDeleted: { $ne: true } });
+      if (!previewCompany) return fail(res, 404, "Seller company not found.");
+    }
     const filter: any = {};
     if (req.query.status) filter.status = String(req.query.status).toUpperCase();
-    if (["operator", "team"].includes(roleOf(req))) {
+    if (mode === "seller") {
+      filter.status = filter.status || { $in: ["OPEN", "CLOSED", "AWARDED", "CANCELLED"] };
+      filter.buyerCompany = { $ne: sellerCompanyId };
+    } else if (["operator", "team"].includes(roleOf(req))) {
       const scoped = await AssociateCompanyModel.find({ assignedOperator: req.user?.id }).distinct("_id");
       filter.buyerCompany = { $in: scoped };
     } else if (!elevated(req)) {
       if (mode === "buyer") filter.buyerCompany = who!.companyId;
-      else {
-        filter.status = filter.status || { $in: ["OPEN", "CLOSED", "AWARDED"] };
-        filter.buyerCompany = { $ne: who!.companyId };
-      }
     }
     let events: any[] = await ProductBiddingEventModel.find(filter).populate("product", "name").populate("productVariant", "name").populate("buyer", "name email").populate("buyerCompany", "name").sort({ createdAt: -1 }).limit(200).lean();
     const ids = events.map((event) => event._id);
     const offers: any[] = await ProductBidOfferModel.find({ event: { $in: ids } }).populate({ path: "listing", populate: { path: "productVariant", select: "name product", populate: { path: "product", select: "name" } } }).populate("sellerCompany", "name").lean();
     const byEvent = new Map<string, any[]>();
     offers.forEach((offer) => byEvent.set(idOf(offer.event), [...(byEvent.get(idOf(offer.event)) || []), offer]));
-    if (mode === "seller" && roleOf(req) === "associate") {
-      let eligibleListingKeys = new Set<string>();
-      if (sellerView === "available") {
-        const listings: any[] = await VariantRateModel.find({ associateCompany: who!.companyId, isDeleted: { $ne: true }, approvalStatus: "APPROVED" }).populate({ path: "productVariant", select: "product" }).lean();
-        eligibleListingKeys = new Set(listings.flatMap((listing) => [`product:${idOf(listing.productVariant?.product)}`, `variant:${idOf(listing.productVariant)}`]).filter((key) => !key.endsWith(":")));
-      }
-      events = events.filter((event) => matchesSellerBiddingView(event, byEvent.get(idOf(event)) || [], who!.companyId, sellerView, eligibleListingKeys));
+    let eligibleListings: any[] = [];
+    let eligibleListingKeys = new Set<string>();
+    if (mode === "seller") {
+      eligibleListings = await VariantRateModel.find({ associateCompany: sellerCompanyId, isDeleted: { $ne: true }, approvalStatus: "APPROVED" })
+        .select("productVariant isLive unit")
+        .populate({ path: "productVariant", select: "name product", populate: { path: "product", select: "name" } })
+        .lean();
+      eligibleListingKeys = new Set(eligibleListings.map((listing) => `variant:${idOf(listing.productVariant)}`).filter((key) => !key.endsWith(":")));
+      events = events.filter((event) => matchesSellerBiddingView(event, byEvent.get(idOf(event)) || [], sellerCompanyId, sellerView, eligibleListingKeys));
     }
     const data = events.map((event) => {
       const rows = byEvent.get(idOf(event)) || [];
       const base: any = baseEvent(event, rows.filter((row) => row.status !== "WITHDRAWN").length, roleOf(req) === "admin");
       const owns = idOf(event.buyerCompany) === who?.companyId;
-      if (mode !== "buyer" && who?.companyId) base.ownOffer = rows.find((row) => idOf(row.sellerCompany) === who.companyId) || null;
+      if (mode !== "buyer" && sellerCompanyId) base.ownOffer = rows.find((row) => idOf(row.sellerCompany) === sellerCompanyId) || null;
       if ((owns || elevated(req)) && ["CLOSED", "AWARDED"].includes(event.status)) base.offers = rows;
       return base;
     });
-    return res.json({ success: true, data });
+    const matchingVariantIds = new Set(events.map((event) => idOf(event.productVariant)).filter(Boolean));
+    return res.json({
+      success: true,
+      data,
+      ...(mode === "seller" ? {
+        meta: {
+          sellerCompanyId,
+          approvedListingCount: eligibleListings.length,
+          matchingListingCount: eligibleListings.filter((listing) => matchingVariantIds.has(idOf(listing.productVariant))).length,
+        },
+        eligibleListings: eligibleListings.map((listing) => ({
+          _id: idOf(listing),
+          productVariant: listing.productVariant,
+          isLive: Boolean(listing.isLive),
+          unit: listing.unit,
+        })),
+      } : {}),
+    });
   }
 
   async submitOffer(req: Request, res: Response) {

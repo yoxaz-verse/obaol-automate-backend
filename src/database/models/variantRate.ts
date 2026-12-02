@@ -84,6 +84,7 @@ VariantRateSchema.index({ isDeleted: 1, isLive: 1, unpublishedAt: 1, createdAt: 
 VariantRateSchema.index({ isLive: 1, isDeleted: 1, isDemo: 1, productVariant: 1, associate: 1, associateCompany: 1 });
 VariantRateSchema.index({ isDeleted: 1, isLive: 1, isConventional: 1, isNatural: 1, isOrganic: 1, isIpmQuality: 1, isGiTagged: 1 });
 VariantRateSchema.index({ approvalStatus: 1, isLive: 1, isDeleted: 1, productVariant: 1 });
+VariantRateSchema.index({ associateCompany: 1, approvalStatus: 1, isDeleted: 1, productVariant: 1 });
 
 /**
  * Pre-save hook to auto-populate associateCompany

@@ -14,14 +14,18 @@ describe("product bidding lifecycle", () => {
 
 describe("seller bidding views", () => {
   const companyId = "seller-1";
-  const eligible = new Set(["product:product-1"]);
-  const event = (status: string) => ({ status, product: "product-1" });
+  const eligible = new Set(["variant:variant-1"]);
+  const event = (status: string, productVariant = "variant-1") => ({ status, product: "product-1", productVariant });
   const offer = (status: string) => [{ sellerCompany: companyId, status }];
 
   it("keeps eligible open events available until an active offer is submitted", () => {
     expect(matchesSellerBiddingView(event("OPEN"), [], companyId, "available", eligible)).toBe(true);
     expect(matchesSellerBiddingView(event("OPEN"), offer("WITHDRAWN"), companyId, "available", eligible)).toBe(true);
     expect(matchesSellerBiddingView(event("OPEN"), offer("SUBMITTED"), companyId, "available", eligible)).toBe(false);
+  });
+  it("requires the exact requested variant rather than a product-only match", () => {
+    expect(matchesSellerBiddingView(event("OPEN", "variant-2"), [], companyId, "available", eligible)).toBe(false);
+    expect(matchesSellerBiddingView(event("OPEN"), [], companyId, "available", new Set(["product:product-1"]))).toBe(false);
   });
   it("classifies active participation and terminal history", () => {
     expect(matchesSellerBiddingView(event("CLOSED"), offer("SUBMITTED"), companyId, "participating")).toBe(true);

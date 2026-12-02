@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isActiveExecutionBiddingPhase, isPositiveFiniteBid, resolveBiddingPhase } from "./executionBidding";
+import { executionOpportunityPermissions, isActiveExecutionBiddingPhase, isPositiveFiniteBid, resolveBiddingPhase } from "./executionBidding";
 
 describe("execution bidding lifecycle", () => {
   it("treats only OPEN as active", () => {
@@ -24,5 +24,11 @@ describe("execution bidding lifecycle", () => {
     expect(isPositiveFiniteBid(0)).toBe(false);
     expect(isPositiveFiniteBid(-1)).toBe(false);
     expect(isPositiveFiniteBid(Number.POSITIVE_INFINITY)).toBe(false);
+  });
+
+  it("exposes bid and commercial-detail controls independently", () => {
+    expect(executionOpportunityPermissions("OPEN", true, false)).toEqual({ canBid: true, canViewCommercialInquiry: false });
+    expect(executionOpportunityPermissions("UPCOMING", true, true)).toEqual({ canBid: false, canViewCommercialInquiry: true });
+    expect(executionOpportunityPermissions("OPEN", false, true)).toEqual({ canBid: false, canViewCommercialInquiry: true });
   });
 });

@@ -23,6 +23,15 @@ export const isPositiveFiniteBid = (value: unknown): value is number =>
 
 export const isActiveExecutionBiddingPhase = (phase: BiddingPhase) => phase === "OPEN";
 
+export const executionOpportunityPermissions = (
+  phase: BiddingPhase,
+  isCandidate: boolean,
+  canViewCommercialInquiry: boolean,
+) => ({
+  canBid: isActiveExecutionBiddingPhase(phase) && isCandidate,
+  canViewCommercialInquiry,
+});
+
 export const resolveBiddingPhase = (params: {
   taskStatus?: unknown;
   currentStageOrder?: number;

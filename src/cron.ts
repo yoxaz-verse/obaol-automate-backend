@@ -5,6 +5,7 @@ import { synchronizeAllProductBiddingLifecycles } from "./services/productBiddin
 import { synchronizeServiceRequirements } from "./services/serviceMarketplaceService";
 import { reconcileActiveEWayBills } from "./services/eWayBillService";
 import { rebuildAllTradeScores } from "./services/tradeScoreService";
+import { processWhatsappNotificationQueue } from "./services/whatsappNotificationService";
 
 type ScheduledTask = ReturnType<typeof cron.schedule>;
 
@@ -43,8 +44,16 @@ export const startCronJobs = async () => {
     try { logger.info(`Recalculated Trade Scores for ${await rebuildAllTradeScores()} company(s).`); }
     catch (err) { logger.error("Trade Score rebuild cron error:", err); }
   });
+  const whatsappNotificationTask = cron.schedule("* * * * *", async () => {
+    try {
+      const count = await processWhatsappNotificationQueue();
+      if (count > 0) logger.info(`Processed ${count} WhatsApp notification delivery attempt(s).`);
+    } catch (err) {
+      logger.error("WhatsApp notification delivery cron error:", err);
+    }
+  });
 
-  scheduledTasks = [supportChatRequeueTask, productBiddingLifecycleTask, serviceMarketplaceLifecycleTask, eWayBillReconciliationTask, tradeScoreRebuildTask];
+  scheduledTasks = [supportChatRequeueTask, productBiddingLifecycleTask, serviceMarketplaceLifecycleTask, eWayBillReconciliationTask, tradeScoreRebuildTask, whatsappNotificationTask];
   logger.info(`Started ${scheduledTasks.length} scheduled background jobs.`);
 };
 

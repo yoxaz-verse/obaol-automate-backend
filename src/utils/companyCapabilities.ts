@@ -37,6 +37,18 @@ const REQUEST_TYPE_ALIAS_MAP: Record<string, string[]> = {
   WAREHOUSE: ["WAREHOUSING"],
 };
 
+const REQUIREMENT_TYPE_TO_COMPANY_FUNCTIONS: Record<string, string[]> = {
+  PROCUREMENT: ["seller"],
+  QUALITY_TESTING: ["testing"],
+  CERTIFICATION: ["testing"],
+  PACKAGING: ["packaging"],
+  WAREHOUSE: ["warehouse-storage"],
+  WAREHOUSING: ["warehouse-storage"],
+  TRANSPORTATION: ["inland-logistics"],
+  SHIPPING: ["freight-forwarding"],
+  FREIGHT_FORWARDING: ["freight-forwarding"],
+};
+
 const normalizeToken = (value: unknown): string =>
   String(value || "")
     .trim()
@@ -162,4 +174,19 @@ export const supportedRequestTypesForCapabilities = (capabilities: unknown): str
   return Object.keys(REQUEST_TYPE_ALIAS_MAP).filter((requestType) =>
     matchesRequestTypeByCapabilities(requestType, normalized)
   );
+};
+
+/** Maps requirement item types to the canonical company-function taxonomy. */
+export const requirementTypeToCompanyFunctionSlugs = (requestType: unknown): string[] => {
+  const key = normalizeToken(requestType);
+  return Array.from(new Set(REQUIREMENT_TYPE_TO_COMPANY_FUNCTIONS[key] || []));
+};
+
+export const matchesRequirementTypeByCompanyFunctions = (
+  requestType: unknown,
+  providedCapabilities: unknown
+): boolean => {
+  const accepted = new Set(requirementTypeToCompanyFunctionSlugs(requestType));
+  if (!accepted.size) return false;
+  return normalizeCompanyFunctionSlugs(providedCapabilities, "provided").some((slug) => accepted.has(slug));
 };

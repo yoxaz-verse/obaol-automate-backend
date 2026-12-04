@@ -7,6 +7,7 @@ import { NotificationModel } from "../database/models/notification";
 import { OperatorModel } from "../database/models/operator";
 import { OrderModel } from "../database/models/order";
 import { notificationStreamService } from "./notificationStreamService";
+import { enqueueWhatsappNotifications } from "./whatsappNotificationService";
 
 export type RecipientRole = "Admin" | "Operator" | "Associate";
 
@@ -201,6 +202,13 @@ class NotificationService {
     if (!docs.length) return [];
     const created = await NotificationModel.insertMany(docs);
     created.forEach((notification) => notificationStreamService.publish(notification));
+    try {
+      await enqueueWhatsappNotifications(created);
+    } catch (error) {
+      // WhatsApp is an optional delivery channel. Never roll back the authoritative
+      // in-app notification when its outbox cannot be written.
+      console.warn("WhatsApp notification enqueue failed", error instanceof Error ? error.message : "unknown error");
+    }
     return created;
   }
 

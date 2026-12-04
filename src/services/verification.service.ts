@@ -27,13 +27,20 @@ class VerificationService extends BaseService {
       lang: string = "en",
       context?: { authEmailType?: AuthEmailTemplateType; phone?: string }
     ) {
-        // Generate 6-digit OTP
-        const code = Math.floor(100000 + Math.random() * 900000).toString();
-        const expiresAt = new Date(Date.now() + 3 * 60 * 1000); // 3 minutes expiry
-
         const normalizedMethod = normalizeMethod(method) as "email" | "whatsapp";
         const destination = normalizedMethod === "email" ? String(email || "").trim().toLowerCase() : String(context?.phone || "").trim();
         if (!destination) throw new Error(normalizedMethod === "email" ? "A registered email is required." : "A registered WhatsApp number is required.");
+        const recent = await VerificationModel.findOne({
+          userId, userType,
+          method: { $in: normalizedMethod === "whatsapp" ? ["phone", "whatsapp"] : ["email"] },
+          destination, verified: false,
+          createdAt: { $gt: new Date(Date.now() - 60_000) },
+        }).lean();
+        if (recent) throw Object.assign(new Error("Please wait before requesting another OTP."), { statusCode: 429, code: "OTP_RESEND_TOO_SOON" });
+        // Generate 6-digit OTP
+        const code = crypto.randomInt(100000, 1_000_000).toString();
+        const expiresAt = new Date(Date.now() + 3 * 60 * 1000); // 3 minutes expiry
+
         await VerificationModel.updateMany({ userId, userType, method: { $in: normalizedMethod === "whatsapp" ? ["phone", "whatsapp"] : ["email"] }, verified: false }, { $set: { verified: true } });
         const record = await VerificationModel.create({
             userId,
@@ -80,7 +87,7 @@ class VerificationService extends BaseService {
             method: { $in: normalizedMethod === "whatsapp" ? ["whatsapp", "phone"] : [normalizedMethod] },
             verified: false,
             expiresAt: { $gt: new Date() }
-        }).select("+code +codeDigest +destination").sort({ createdAt: -1 }).limit(10);
+        }).select("+code +codeDigest +destination +failedAttempts").sort({ createdAt: -1 }).limit(10);
 
         const expectedDigest = digestCode(userId, normalizedMethod, code);
         const record = candidates.find((candidate: any) => {
@@ -93,13 +100,25 @@ class VerificationService extends BaseService {
         });
 
         if (!record) {
+            const latest: any = candidates[0];
+            if (latest) {
+              const failedAttempts = Number(latest.failedAttempts || 0) + 1;
+              await VerificationModel.updateOne(
+                { _id: latest._id, verified: false },
+                { $set: { failedAttempts, ...(failedAttempts >= 5 ? { verified: true } : {}) } }
+              );
+            }
             throw new Error("Invalid or expired OTP");
         }
 
-        record.verified = true;
-        await record.save();
+        const consumed = await VerificationModel.findOneAndUpdate(
+          { _id: record._id, verified: false, expiresAt: { $gt: new Date() } },
+          { $set: { verified: true } },
+          { new: true }
+        ).select("+destination");
+        if (!consumed) throw new Error("Invalid or expired OTP");
 
-        return { destination: String((record as any).destination || ""), method: normalizedMethod };
+        return { destination: String((consumed as any).destination || ""), method: normalizedMethod };
     }
 }
 

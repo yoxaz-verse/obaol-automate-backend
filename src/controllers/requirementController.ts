@@ -6,20 +6,15 @@ import { AssociateCompanyModel } from "../database/models/associateCompany";
 import { OrderModel } from "../database/models/order";
 import { REQUIREMENT_ITEM_TYPES } from "../interfaces/requirement";
 import { InlandVehicleModel } from "../database/models/inlandTransportation";
+import {
+  matchesRequirementTypeByCompanyFunctions,
+  requirementTypeToCompanyFunctionSlugs,
+} from "../utils/companyCapabilities";
 
 const role = (req: Request) => String(req.user?.role || "").toLowerCase();
 const id = (value: unknown) => String(value || "");
 const allowedRoles = new Set(["admin", "operator", "team", "associate"]);
 const itemTypes = new Set<string>(REQUIREMENT_ITEM_TYPES);
-const providerCapabilities: Record<string, string[]> = {
-  PROCUREMENT: ["PROCUREMENT", "PROCUREMENT_PARTNER", "SOURCING"],
-  QUALITY_TESTING: ["QUALITY_TESTING", "QUALITY_TESTING_PARTNER", "TESTING", "CERTIFICATION"],
-  PACKAGING: ["PACKAGING", "PACKAGING_PARTNER"],
-  WAREHOUSE: ["WAREHOUSING", "WAREHOUSE_STORAGE"],
-  TRANSPORTATION: ["TRANSPORTATION", "INLAND_TRANSPORTATION", "INLAND_LOGISTICS", "LOGISTICS_PARTNER"],
-  FREIGHT_FORWARDING: ["FREIGHT_FORWARDING", "SEA_FREIGHT_FORWARDING", "AIR_FREIGHT_FORWARDING", "OCEAN_FREIGHT", "AIR_FREIGHT"],
-  CUSTOM_SERVICE: [],
-};
 const journeys = new Set(["BUY_PRODUCT", "HIRE_SERVICE", "TRACK_EXISTING"]);
 const fulfilmentStrategies = new Set(["MATCHED_BIDDING", "INVITE_ONLY", "DIRECT_ASSIGN", "TRACK_ONLY"]);
 const identityPolicies = new Set(["IMMEDIATE", "AFTER_AWARD", "PRIVATE"]);
@@ -46,11 +41,60 @@ const customProviderQuery = (row: any, item: any) => {
   const patterns = phrases.map((phrase) => new RegExp(escaped(phrase), "i"));
   return patterns.length ? { $or: [{ providedCapabilities: { $in: patterns } }, { tags: { $in: patterns } }, { name: { $in: patterns } }, { description: { $in: patterns } }] } : { _id: null };
 };
+const matchedCompaniesForItem = async (row: any, item: any) => {
+  if (item.type === "CUSTOM_SERVICE") {
+    return AssociateCompanyModel.find({
+      registrationStatus: "APPROVED",
+      _id: { $ne: row.ownerCompanyId },
+      ...customProviderQuery(row, item),
+    }).select("_id").limit(250).lean();
+  }
+
+  if (!requirementTypeToCompanyFunctionSlugs(item.type).length) return [];
+  const companies: any[] = await AssociateCompanyModel.find({
+    registrationStatus: "APPROVED",
+    _id: { $ne: row.ownerCompanyId },
+  }).select("_id providedCapabilities").limit(1000).lean();
+  return companies.filter((company) =>
+    matchesRequirementTypeByCompanyFunctions(item.type, company.providedCapabilities)
+  );
+};
 const owns = (row: any, who: { userId: string; companyId: string }) => id(row.createdBy) === who.userId || Boolean(who.companyId && id(row.ownerCompanyId) === who.companyId);
 const providerView = (row: any, companyId: string) => {
   const awarded = (row.items || []).some((item: any) => id(item.awardedCompanyId) === companyId);
   const revealParties = row.identityVisibility === "IMMEDIATE" || (row.identityVisibility === "AFTER_AWARD" && awarded);
-  return { ...row, parties: revealParties ? row.parties : {}, conversation: (row.conversation || []).filter((message: any) => message.visibility !== "REQUESTER_INTERNAL"), items: (row.items || []).filter((item: any) => [item.awardedCompanyId, ...(item.candidateCompanyIds || []), ...(item.invitedCompanyIds || [])].some((value: any) => id(value) === companyId)).map((item: any) => ({ ...item, bids: (item.bids || []).filter((bid: any) => id(bid.companyId) === companyId) })) };
+  const { createdBy: _createdBy, ownerCompanyId: _ownerCompanyId, activity: _activity, ...safeRow } = row;
+  return { ...safeRow, parties: revealParties ? row.parties : {}, conversation: (row.conversation || []).filter((message: any) => message.visibility !== "REQUESTER_INTERNAL"), items: (row.items || []).filter((item: any) => [item.awardedCompanyId, ...(item.candidateCompanyIds || []), ...(item.invitedCompanyIds || [])].some((value: any) => id(value) === companyId)).map((item: any) => { const { candidateCompanyIds: _candidates, invitedCompanyIds: _invited, ...safeItem } = item; return { ...safeItem, awardedCompanyId: id(item.awardedCompanyId) === companyId ? item.awardedCompanyId : null, bids: (item.bids || []).filter((bid: any) => id(bid.companyId) === companyId) }; }) };
+};
+const providerDiscoveryView = (row: any, companyId: string) => {
+  const awarded = (row.items || []).some((item: any) => id(item.awardedCompanyId) === companyId);
+  const revealParties = row.identityVisibility === "IMMEDIATE" || (row.identityVisibility === "AFTER_AWARD" && awarded);
+  const items = (row.items || []).map((item: any) => {
+    const candidate = (item.candidateCompanyIds || []).some((value: any) => id(value) === companyId);
+    const invited = (item.invitedCompanyIds || []).some((value: any) => id(value) === companyId);
+    const selected = id(item.awardedCompanyId) === companyId;
+    const canRespond = selected || invited || (item.fulfilmentMethod === "MATCHED_BIDDING" && candidate);
+    const { candidateCompanyIds: _candidates, invitedCompanyIds: _invited, ...safeItem } = item;
+    return {
+      ...safeItem,
+      awardedCompanyId: selected ? item.awardedCompanyId : null,
+      bids: (item.bids || []).filter((bid: any) => id(bid.companyId) === companyId),
+      eligibility: {
+        eligible: canRespond,
+        matched: candidate,
+        invited,
+        reasons: canRespond ? [] : ["Your verified company capabilities do not meet this opportunity's essential requirements."],
+      },
+    };
+  });
+  const { createdBy: _createdBy, ownerCompanyId: _ownerCompanyId, activity: _activity, ...safeRow } = row;
+  return {
+    ...safeRow,
+    parties: revealParties ? row.parties : {},
+    conversation: [],
+    items,
+    discovery: { matched: items.some((item: any) => item.eligibility.matched || item.eligibility.invited) },
+  };
 };
 const normalizeItems = (items: unknown) => Array.isArray(items) ? items.map((item: any) => ({
   type: String(item?.type || "").toUpperCase(),
@@ -112,15 +156,22 @@ export class RequirementController {
       const page = Math.max(1, Number(req.query.page || 1));
       const limit = Math.min(100, Math.max(1, Number(req.query.limit || 30)));
       const opportunities = String(req.query.view || "") === "opportunities";
+      const browseAll = opportunities && String(req.query.discover || "") === "all";
       const query: any = role(req) === "admin" ? {} : opportunities && who.companyId
-        ? { status: { $nin: ["DRAFT", "CANCELLED"] }, $or: [{ "items.candidateCompanyIds": who.companyId }, { "items.invitedCompanyIds": who.companyId }, { "items.awardedCompanyId": who.companyId }] }
+        ? browseAll
+          ? { status: { $nin: ["DRAFT", "CANCELLED"] }, ownerCompanyId: { $ne: who.companyId } }
+          : { status: { $nin: ["DRAFT", "CANCELLED"] }, $or: [{ "items.candidateCompanyIds": who.companyId }, { "items.invitedCompanyIds": who.companyId }, { "items.awardedCompanyId": who.companyId }] }
         : { $or: [{ createdBy: who.userId }, ...(who.companyId ? [{ ownerCompanyId: who.companyId }] : [])] };
       if (req.query.status) query.status = String(req.query.status).toUpperCase();
       const [data, total] = await Promise.all([RequirementModel.find(query).sort({ updatedAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), RequirementModel.countDocuments(query)]);
       const legacy = String(req.query.includeLegacy || "true") !== "false" && !opportunities
         ? await OrderModel.find({ isExternal: true, ...(role(req) === "admin" ? {} : { externalCreatedBy: who.userId }) }).sort({ updatedAt: -1 }).limit(limit).lean()
         : [];
-      const visibleData = opportunities && role(req) !== "admin" ? data.map((row: any) => providerView(row, who.companyId)) : data;
+      const visibleData = opportunities && role(req) !== "admin"
+        ? data
+            .map((row: any) => browseAll ? providerDiscoveryView(row, who.companyId) : providerView(row, who.companyId))
+            .sort((left: any, right: any) => Number(Boolean(right.discovery?.matched)) - Number(Boolean(left.discovery?.matched)))
+        : data;
       return res.json({ success: true, data: visibleData, legacy: legacy.map((row: any) => ({ ...row, legacy: { type: "EXTERNAL_ORDER", id: row._id }, reference: row.trackingId || `LEGACY-${String(row._id).slice(-6).toUpperCase()}`, title: row.externalProduct?.name || "Legacy external order" })), pagination: { page, limit, total } });
     } catch (error: any) { return res.status(500).json({ success: false, message: error.message }); }
   };
@@ -150,9 +201,9 @@ export class RequirementController {
     if (row.status !== "DRAFT") return res.status(409).json({ success: false, message: "Only draft requirements can be published." });
     const preferenceError = await validatePreferredTransport(row.items); if (preferenceError) return res.status(409).json({ success: false, message: preferenceError });
     if (row.journeyType === "TRACK_EXISTING" && row.trackingPlan?.activationStatus !== "ACTIVE") return res.status(409).json({ success: false, message: "An administrator must activate the accepted tracking plan before launch." });
-    const matched = await Promise.all(row.items.map(async (item: any) => item.fulfilmentMethod === "MATCHED_BIDDING"
-      ? AssociateCompanyModel.find({ registrationStatus: "APPROVED", _id: { $ne: row.ownerCompanyId }, ...(item.type === "CUSTOM_SERVICE" ? customProviderQuery(row, item) : { providedCapabilities: { $in: providerCapabilities[item.type] || [] } }) }).select("_id").limit(250).lean()
-      : []));
+    const matched = await Promise.all(row.items.map(async (item: any) =>
+      item.fulfilmentMethod === "MATCHED_BIDDING" ? matchedCompaniesForItem(row, item) : []
+    ));
     row.status = "PUBLISHED"; row.items.forEach((item: any, index: number) => { item.candidateCompanyIds = matched[index].map((company: any) => company._id); const externallyAssigned = item.fulfilmentMethod === "DIRECT_ASSIGN" && Boolean(row.parties?.providerName); item.status = row.journeyType === "TRACK_EXISTING" ? "IN_EXECUTION" : item.fulfilmentMethod === "DIRECT_ASSIGN" && (item.awardedCompanyId || externallyAssigned) ? "AWARDED" : "OPEN"; if (item.status === "AWARDED") item.awardedAt = new Date(); });
     if (row.journeyType === "TRACK_EXISTING") { row.status = "IN_EXECUTION"; if (row.stages?.length) row.stages[0].status = "IN_PROGRESS"; }
     const awarded = row.items.filter((item: any) => item.status === "AWARDED").length; row.status = awarded === row.items.length ? "AWARDED" : awarded ? "PARTIALLY_AWARDED" : "SOURCING";

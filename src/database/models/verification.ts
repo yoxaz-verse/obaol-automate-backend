@@ -23,6 +23,7 @@ export interface IVerification extends Document {
   userAgent: string;
   expiresAt: Date;
   verified: Boolean;
+  failedAttempts?: number;
 }
 
 const VerificationSchema = new Schema<IVerification>(
@@ -45,6 +46,7 @@ const VerificationSchema = new Schema<IVerification>(
     ipAddress: { type: String },
     userAgent: { type: String },
     verified: { type: Boolean, default: false },
+    failedAttempts: { type: Number, default: 0, select: false },
   },
   { timestamps: true }
 );

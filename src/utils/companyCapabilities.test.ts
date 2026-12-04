@@ -3,6 +3,8 @@ import {
   CANONICAL_COMPANY_FUNCTION_SLUGS,
   normalizeCompanyFunctionSlug,
   normalizeCompanyFunctionSlugs,
+  matchesRequirementTypeByCompanyFunctions,
+  requirementTypeToCompanyFunctionSlugs,
 } from "./companyCapabilities";
 
 describe("company capability normalization", () => {
@@ -27,5 +29,15 @@ describe("company capability normalization", () => {
 
   it("deduplicates legacy values that resolve to the same category", () => {
     expect(normalizeCompanyFunctionSlugs(["SHIPPING", "AIR_FREIGHT", "freight-forwarding"])).toEqual(["freight-forwarding"]);
+  });
+
+  it("matches requirement types against canonical and legacy company functions", () => {
+    expect(requirementTypeToCompanyFunctionSlugs("FREIGHT_FORWARDING")).toEqual(["freight-forwarding"]);
+    expect(requirementTypeToCompanyFunctionSlugs("PACKAGING")).toEqual(["packaging"]);
+    expect(matchesRequirementTypeByCompanyFunctions("FREIGHT_FORWARDING", ["freight-forwarding"])).toBe(true);
+    expect(matchesRequirementTypeByCompanyFunctions("FREIGHT_FORWARDING", ["FREIGHT_FORWARDING"])).toBe(true);
+    expect(matchesRequirementTypeByCompanyFunctions("PACKAGING", ["PACKAGING_PARTNER"])).toBe(true);
+    expect(matchesRequirementTypeByCompanyFunctions("QUALITY_TESTING", ["testing"])).toBe(true);
+    expect(matchesRequirementTypeByCompanyFunctions("PACKAGING", ["warehouse-storage"])).toBe(false);
   });
 });

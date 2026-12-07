@@ -4,8 +4,8 @@ import { AssociateModel } from "../database/models/associate";
 import { OrderModel } from "../database/models/order";
 import { VariantRateModel } from "../database/models/variantRate";
 import { RateQualityReviewModel, TradeScoreAdjustmentModel, TradeScoreConfigModel, TradeScoreHistoryModel, TradeScoreSnapshotModel, defaultComponents, defaultTiers } from "../database/models/tradeScore";
+import { calculateActivityAndTenure, calculateDealPerformance, calculateListingQuality, calculateRateDeviationScore, clampScore, TRADE_SCORE_RULES } from "./tradeScoreRules";
 
-const clamp = (value: number, min = 0, max = 100) => Math.min(max, Math.max(min, Number.isFinite(value) ? value : 0));
 const round = (value: number) => Math.round(value * 100) / 100;
 
 export async function ensureTradeScoreConfig(adminId?: string) {
@@ -40,14 +40,13 @@ export async function calculateTradeScore(companyId: string, reason = "RECALCULA
     TradeScoreAdjustmentModel.find({ companyId: company._id, revokedAt: null, $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }] }).lean(),
   ]);
 
-  const dealTotal = completedDeals + cancelledDeals;
-  const dealsRaw = dealTotal ? clamp((completedDeals / dealTotal) * 75 + Math.min(completedDeals, 10) * 2.5) : 0;
+  const dealsRaw = calculateDealPerformance(completedDeals, cancelledDeals);
   const recentActiveMembers = members.filter((m: any) => m.lastLoginAt && new Date(m.lastLoginAt) >= activitySince).length;
   const tenureDays = Math.max(0, Math.floor((now.getTime() - new Date(company.createdAt || now).getTime()) / 86400000));
-  const activityRaw = clamp(Math.min(tenureDays, 365) / 365 * 40 + Math.min(recentActiveMembers, 3) / 3 * 60);
+  const activityRaw = calculateActivityAndTenure(tenureDays, recentActiveMembers);
   const approvedListings = listings.filter((x: any) => String(x.approvalStatus || "APPROVED") === "APPROVED");
   const liveListings = approvedListings.filter((x: any) => x.isLive);
-  const listingsRaw = clamp(Math.min(approvedListings.length, 20) / 20 * 55 + Math.min(liveListings.length, 10) / 10 * 45);
+  const listingsRaw = calculateListingQuality(approvedListings.length, liveListings.length);
 
   const reviewByRate = new Map(reviews.map((r: any) => [String(r.variantRateId), r.decision]));
   let qualitySum = 0, qualityCount = 0;
@@ -55,12 +54,12 @@ export async function calculateTradeScore(companyId: string, reason = "RECALCULA
     const decision = reviewByRate.get(String(listing._id));
     if (decision) { qualitySum += decision === "APPROVED" || decision === "CORRECTED" ? 100 : 0; qualityCount++; continue; }
     const peers: any[] = await VariantRateModel.find({ _id: { $ne: listing._id }, productVariant: listing.productVariant, unit: listing.unit, isDeleted: { $ne: true }, approvalStatus: "APPROVED", updatedAt: { $gte: rateSince }, rate: { $gt: 0 } }).select("rate").limit(100).lean();
-    if (peers.length < 3) continue;
+    if (peers.length < TRADE_SCORE_RULES.ratePeerMinimum) continue;
     const values = peers.map((x: any) => Number(x.rate)).sort((a, b) => a - b); const median = values[Math.floor(values.length / 2)];
     const deviation = Math.abs(Number(listing.rate) - median) / median * 100;
-    qualitySum += clamp(100 - deviation * (100 / Number(config.rules?.rateGoodDeviationPercent || 15))); qualityCount++;
+    qualitySum += calculateRateDeviationScore(deviation, Number(config.rules?.rateGoodDeviationPercent || 15)); qualityCount++;
   }
-  const rateQualityRaw = qualityCount ? qualitySum / qualityCount : 50;
+  const rateQualityRaw = qualityCount ? qualitySum / qualityCount : TRADE_SCORE_RULES.unevaluatedRateScore;
   const verificationChecks = [company.registrationStatus === "APPROVED", company.gstVerificationStatus === "VERIFIED", Boolean(company.iecCode || company.cin || company.legalRegistrationNumber), Boolean(company.email && company.phone), Boolean(company.description || company.aboutUs)];
   const verificationRaw = verificationChecks.filter(Boolean).length / verificationChecks.length * 100;
   const rawByKey: Record<string, { value: number; metrics: any; guidance: string }> = {
@@ -71,9 +70,9 @@ export async function calculateTradeScore(companyId: string, reason = "RECALCULA
     verification: { value: verificationRaw, metrics: { completedChecks: verificationChecks.filter(Boolean).length, totalChecks: verificationChecks.length }, guidance: "Complete company and statutory verification." },
   };
   const breakdown = (config.components || []).filter((c: any) => c.enabled).map((component: any) => ({ key: component.key, label: component.label, weight: component.weight, rawScore: round(rawByKey[component.key]?.value || 0), points: round((rawByKey[component.key]?.value || 0) * Number(component.weight)), metrics: rawByKey[component.key]?.metrics || {}, guidance: rawByKey[component.key]?.guidance || "" }));
-  const rawScore = Math.round(clamp(breakdown.reduce((sum: number, c: any) => sum + c.points, 0) / 100) * 10);
+  const rawScore = Math.round(clampScore(breakdown.reduce((sum: number, c: any) => sum + c.points, 0) / 100) * 10);
   const adjustmentTotal = adjustments.reduce((sum: number, a: any) => sum + Number(a.amount || 0), 0);
-  const score = Math.round(clamp(rawScore + adjustmentTotal, 0, 1000));
+  const score = Math.round(clampScore(rawScore + adjustmentTotal, 0, TRADE_SCORE_RULES.scoreMaximum));
   const tier: any = tierFor(config, score);
   const snapshot: any = { companyId: company._id, algorithmVersion: config.version, rawScore, adjustmentTotal, score, tierKey: tier.key, tierLabel: tier.label, entitlements: tier.entitlements || {}, breakdown, calculatedAt: now, sourceDataCutoff: now };
   await Promise.all([TradeScoreSnapshotModel.findOneAndUpdate({ companyId: company._id }, { $set: snapshot }, { upsert: true, new: true }), TradeScoreHistoryModel.create({ ...snapshot, reason })]);

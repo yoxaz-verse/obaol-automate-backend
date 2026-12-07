@@ -4,6 +4,7 @@ import { AssociateModel } from "../database/models/associate";
 import { RateQualityReviewModel, TradeScoreAdjustmentModel, TradeScoreConfigModel, TradeScoreHistoryModel, TradeScoreSnapshotModel } from "../database/models/tradeScore";
 import { calculateTradeScore, ensureTradeScoreConfig, getTradeScore, rebuildAllTradeScores } from "../services/tradeScoreService";
 import mongoose from "mongoose";
+import { resolveTradeScoreGuide } from "../services/tradeScoreGuide";
 
 const fail = (res: Response, status: number, message: string) => res.status(status).json({ success: false, message });
 const safe = (fn: any) => (req: Request, res: Response, next: NextFunction) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -37,7 +38,8 @@ export const getAdminOverview = safe(async (req: Request, res: Response) => {
     TradeScoreSnapshotModel.countDocuments(),
   ]);
   const distribution = await TradeScoreSnapshotModel.aggregate([{ $group: { _id: "$tierKey", count: { $sum: 1 } } }, { $sort: { _id: 1 } }]);
-  res.json({ success: true, data: { configs, snapshots, total, distribution } });
+  const displayedConfig: any = configs.find((config: any) => config.status === "DRAFT") || configs.find((config: any) => config.status === "PUBLISHED");
+  res.json({ success: true, data: { configs, snapshots, total, distribution, scoringGuide: displayedConfig ? resolveTradeScoreGuide(displayedConfig) : null } });
 });
 
 export const saveDraft = safe(async (req: Request, res: Response) => {

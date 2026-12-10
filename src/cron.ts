@@ -6,6 +6,7 @@ import { synchronizeServiceRequirements } from "./services/serviceMarketplaceSer
 import { reconcileActiveEWayBills } from "./services/eWayBillService";
 import { rebuildAllTradeScores } from "./services/tradeScoreService";
 import { processWhatsappNotificationQueue } from "./services/whatsappNotificationService";
+import { expireStaleVariantRates } from "./services/variantRateFreshnessService";
 
 type ScheduledTask = ReturnType<typeof cron.schedule>;
 
@@ -32,6 +33,15 @@ export const startCronJobs = async () => {
     }
   });
 
+  const variantRateExpiryTask = cron.schedule("* * * * *", async () => {
+    try {
+      const count = await expireStaleVariantRates();
+      if (count > 0) logger.info(`Expired ${count} stale live product listing(s).`);
+    } catch (err) {
+      logger.error("Product listing expiry cron error:", err);
+    }
+  });
+
   const serviceMarketplaceLifecycleTask = cron.schedule("* * * * *", async () => {
     try { await synchronizeServiceRequirements("PACKAGING"); }
     catch (err) { logger.error("Service marketplace lifecycle cron error:", err); }
@@ -53,7 +63,7 @@ export const startCronJobs = async () => {
     }
   });
 
-  scheduledTasks = [supportChatRequeueTask, productBiddingLifecycleTask, serviceMarketplaceLifecycleTask, eWayBillReconciliationTask, tradeScoreRebuildTask, whatsappNotificationTask];
+  scheduledTasks = [supportChatRequeueTask, productBiddingLifecycleTask, variantRateExpiryTask, serviceMarketplaceLifecycleTask, eWayBillReconciliationTask, tradeScoreRebuildTask, whatsappNotificationTask];
   logger.info(`Started ${scheduledTasks.length} scheduled background jobs.`);
 };
 

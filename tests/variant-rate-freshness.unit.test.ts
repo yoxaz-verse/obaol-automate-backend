@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { Types } from "mongoose";
 import {
   PAST_LISTING_RETENTION_MS,
+  expireStaleVariantRates,
   pastListingRetentionCutoff,
   recentPastCondition,
 } from "../src/services/variantRateFreshnessService";
@@ -48,6 +49,27 @@ describe("variant-rate freshness", () => {
     expect(live.isLive).toBe(true);
     expect(live.lastLiveDate).toBeInstanceOf(Date);
     expect(live.unpublishedAt).toBeNull();
+  });
+
+  it("takes listings offline after their live duration and syncs marketplace mirrors", async () => {
+    const expiredId = new Types.ObjectId();
+    const freshId = new Types.ObjectId();
+    const extendedId = new Types.ObjectId();
+    await VariantRateModel.collection.insertMany([
+      { _id: expiredId, rate: 100, productVariant: new Types.ObjectId(), associate: new Types.ObjectId(), isLive: true, duration: 1, lastLiveAt: new Date(now.getTime() - 24 * 60 * 60 * 1000) },
+      { _id: freshId, rate: 110, productVariant: new Types.ObjectId(), associate: new Types.ObjectId(), isLive: true, duration: 1, lastLiveAt: new Date(now.getTime() - 23 * 60 * 60 * 1000) },
+      { _id: extendedId, rate: 120, productVariant: new Types.ObjectId(), associate: new Types.ObjectId(), isLive: true, duration: 2, lastLiveAt: new Date(now.getTime() - 25 * 60 * 60 * 1000) },
+    ] as any);
+    await Promise.all([
+      CatalogItemModel.collection.insertOne({ baseRateId: expiredId, isLive: true }),
+      DisplayedRateModel.collection.insertOne({ variantRate: expiredId, isLive: true }),
+    ]);
+
+    await expect(expireStaleVariantRates(now)).resolves.toBe(1);
+    await expect(VariantRateModel.findById(expiredId).lean()).resolves.toMatchObject({ isLive: false, unpublishedAt: now });
+    await expect(VariantRateModel.countDocuments({ _id: { $in: [freshId, extendedId] }, isLive: true })).resolves.toBe(2);
+    await expect(CatalogItemModel.findOne({ baseRateId: expiredId }).lean()).resolves.toMatchObject({ isLive: false });
+    await expect(DisplayedRateModel.findOne({ variantRate: expiredId }).lean()).resolves.toMatchObject({ isLive: false });
   });
 
   it("limits non-admin past marketplace queries but leaves admin history complete", async () => {

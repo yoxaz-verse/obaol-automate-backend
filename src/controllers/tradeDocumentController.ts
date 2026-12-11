@@ -66,6 +66,20 @@ const documentMatchesCompanyIds = (doc: any, companyIds: Types.ObjectId[]) => {
   const allowed = new Set(companyIds.map(String));
   return [doc?.ownerCompanyId, doc?.buyer?.companyId, doc?.seller?.companyId].some((value) => allowed.has(String(value || "")));
 };
+const canAccessSharedDocument = async (req: Request, doc: any) => {
+  const role = normalizeRole(req.user?.role);
+  const userId = String(req.user?.id || "");
+  if (!userId) return false;
+  if (isAdminRole(role)) return true;
+  if (isOperatorRole(role)) return documentMatchesCompanyIds(doc, await directAssignedCompanyIds(userId));
+  if (!isAssociateRole(role)) return false;
+  const associate: any = Types.ObjectId.isValid(userId)
+    ? await AssociateModel.findById(userId).select("associateCompany").lean()
+    : null;
+  const companyId = String(associate?.associateCompany || "");
+  return [doc?.buyer?.associateId, doc?.seller?.associateId].some((value) => String(value || "") === userId)
+    || Boolean(companyId && [doc?.ownerCompanyId, doc?.buyer?.companyId, doc?.seller?.companyId].some((value) => String(value || "") === companyId));
+};
 const operatorCanAccessCompany = async (req: Request, companyId: unknown) => {
   if (!Types.ObjectId.isValid(String(companyId || ""))) return false;
   return Boolean(await AssociateCompanyModel.exists({
@@ -1301,7 +1315,30 @@ export class TradeDocumentController {
           .select("_id documentNumber status createdAt")
           .lean()
         : null;
+      const sourceId = (doc as any).sourceDocumentId || (doc as any).sourceQuotationId || null;
+      const [sourceDocument, derivedDocuments]: any[] = await Promise.all([
+        sourceId
+          ? TradeDocumentModel.findOne({ _id: sourceId, isDeleted: { $ne: true } }).select("_id documentNumber type status revision createdAt").lean()
+          : null,
+        TradeDocumentModel.find({
+          isDeleted: { $ne: true },
+          $or: [{ sourceDocumentId: (doc as any)._id }, { sourceQuotationId: (doc as any)._id }],
+        }).select("_id documentNumber type status revision createdAt").sort({ createdAt: 1 }).lean(),
+      ]);
+      const relatedSummary = (row: any, relationship: "SOURCE" | "DERIVED") => ({
+        id: row._id,
+        documentNumber: row.documentNumber,
+        type: row.type,
+        status: row.status,
+        revision: row.revision || 1,
+        relationship,
+        route: `/dashboard/documentation/${row._id}`,
+      });
       const exposed = exposeDocument(doc);
+      exposed.relatedDocuments = [
+        ...(sourceDocument ? [relatedSummary(sourceDocument, "SOURCE")] : []),
+        ...derivedDocuments.map((row: any) => relatedSummary(row, "DERIVED")),
+      ];
       exposed.convertedOrder = linkedOrder ? {
         id: linkedOrder._id,
         status: linkedOrder.status,
@@ -1335,6 +1372,13 @@ export class TradeDocumentController {
 
       const existing = await TradeDocumentModel.findById(id).lean();
       if (!existing || (existing as any).isDeleted) return res.status(404).json({ success: false, message: "Document not found." });
+      if (normalizeDocStatus((existing as any).status) !== "DRAFT") {
+        const operationalFields = new Set(["verifiedStatus", "orderId"]);
+        const attemptedContentFields = Object.keys(req.body || {}).filter((key) => !operationalFields.has(key));
+        if (attemptedContentFields.length) {
+          return res.status(409).json({ success: false, code: "DOCUMENT_IMMUTABLE", message: "Published documents cannot be edited. Create a draft revision to make changes." });
+        }
+      }
       if (isOperatorRole(role)) {
         const companyIds = await directAssignedCompanyIds(req.user?.id);
         if (!documentMatchesCompanyIds(existing, companyIds)) return res.status(403).json({ success: false, message: "Access denied." });
@@ -1579,6 +1623,9 @@ export class TradeDocumentController {
       if (!Number.isInteger(expiresInDays) || expiresInDays < 1 || expiresInDays > 90) return res.status(400).json({ success: false, message: "Invitation expiry must be between 1 and 90 days." });
       const sendEmail = req.body?.sendEmail === true;
       const recipientParty = exposeDocument(result.doc).recipient;
+      if (!recipientParty?.companyId && !recipientParty?.associateId) {
+        return res.status(409).json({ success: false, code: "OBAOL_RECIPIENT_REQUIRED", message: "Link this recipient to an OBAOL company before sharing the published document." });
+      }
       const recipientEmail = String(req.body?.recipientEmail || recipientParty?.email || "").trim().toLowerCase();
       if (sendEmail && !/^\S+@\S+\.\S+$/.test(recipientEmail)) return res.status(400).json({ success: false, message: "Enter a valid recipient email address." });
       const message = String(req.body?.message || "").trim();
@@ -1629,6 +1676,7 @@ export class TradeDocumentController {
       if (!/^[a-f0-9]{64}$/.test(token)) return res.status(404).json({ success: false, message: "Invitation not found." });
       const doc: any = await TradeDocumentModel.findOne({ inviteTokenHash: tokenHash(token), isDeleted: { $ne: true } }).select("+inviteTokenHash +finalizedObjectKey");
       if (!doc || !doc.inviteExpiresAt || doc.inviteExpiresAt.getTime() < Date.now() || doc.inviteRevokedAt || doc.status === "DRAFT") return res.status(404).json({ success: false, message: "Invitation expired or unavailable." });
+      if (!await canAccessSharedDocument(req, doc)) return res.status(403).json({ success: false, message: "This document is not assigned to your OBAOL company." });
       const now = new Date();
       doc.firstViewedAt = doc.firstViewedAt || now; doc.lastViewedAt = now; doc.viewCount = Number(doc.viewCount || 0) + 1;
       doc.auditEvents.push({ action: "RECIPIENT_VIEWED", actorId: null, actorRole: "recipient" });
@@ -1696,6 +1744,7 @@ export class TradeDocumentController {
       if (!/^[a-f0-9]{64}$/.test(token)) return res.status(404).json({ success: false, message: "Invitation not found." });
       const doc: any = await TradeDocumentModel.findOne({ inviteTokenHash: tokenHash(token), isDeleted: { $ne: true } }).select("+inviteTokenHash");
       if (!doc || !doc.inviteExpiresAt || doc.inviteExpiresAt.getTime() < Date.now() || doc.inviteRevokedAt || doc.status === "DRAFT") return res.status(404).json({ success: false, message: "Invitation expired or unavailable." });
+      if (!await canAccessSharedDocument(req, doc)) return res.status(403).json({ success: false, message: "This document is not assigned to your OBAOL company." });
       doc.lastDownloadedAt = new Date(); doc.downloadCount = Number(doc.downloadCount || 0) + 1;
       doc.auditEvents.push({ action: "RECIPIENT_PDF_DOWNLOADED", actorId: null, actorRole: "recipient" });
       await doc.save();
@@ -1712,6 +1761,7 @@ export class TradeDocumentController {
       if (!/^[a-f0-9]{64}$/.test(token)) return res.status(404).send("Invitation not found.");
       const doc: any = await TradeDocumentModel.findOne({ inviteTokenHash: tokenHash(token), isDeleted: { $ne: true } }).select("+inviteTokenHash");
       if (!doc || !doc.inviteExpiresAt || doc.inviteExpiresAt.getTime() < Date.now() || doc.inviteRevokedAt || doc.status === "DRAFT") return res.status(404).send("Invitation expired or unavailable.");
+      if (!await canAccessSharedDocument(req, doc)) return res.status(403).send("This document is not assigned to your OBAOL company.");
       const template = await resolveDocumentTemplate(doc);
       res.type("html").setHeader("Cache-Control", "private, no-store");
       return res.send(renderDocumentHtml(doc.toObject(), template));

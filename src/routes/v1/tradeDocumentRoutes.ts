@@ -1,6 +1,5 @@
 import { Router } from "express";
 import authenticateToken from "../../middlewares/auth";
-import { optionallyAuthenticateToken } from "../../middlewares/auth";
 import { TradeDocumentController } from "../../controllers/tradeDocumentController";
 import { documentUpload } from "../../middlewares/documentUpload";
 
@@ -18,12 +17,10 @@ router.post("/upload", authenticateToken, documentUpload.single("file"), control
 router.get("/extractions/:jobId", authenticateToken, controller.extraction.bind(controller));
 router.post("/extractions/:jobId/confirm", authenticateToken, controller.confirmExtraction.bind(controller));
 router.post("/extractions/:jobId/retry", authenticateToken, controller.retryExtraction.bind(controller));
-router.get("/share/:token", controller.getShared.bind(controller));
-router.get("/share/:token/render", controller.sharedRender.bind(controller));
-router.get("/share/:token/pdf", controller.sharedPdf.bind(controller));
-router.post("/share/:token/otp/request", controller.requestDecisionOtp.bind(controller));
-router.post("/share/:token/otp/verify", controller.verifyDecisionOtp.bind(controller));
-router.post("/share/:token/decision", optionallyAuthenticateToken, controller.buyerDecision.bind(controller));
+router.get("/share/:token", authenticateToken, controller.getShared.bind(controller));
+router.get("/share/:token/render", authenticateToken, controller.sharedRender.bind(controller));
+router.get("/share/:token/pdf", authenticateToken, controller.sharedPdf.bind(controller));
+router.post("/share/:token/decision", authenticateToken, controller.buyerDecision.bind(controller));
 router.post("/", authenticateToken, controller.create.bind(controller));
 router.get("/", authenticateToken, controller.list.bind(controller));
 router.post("/:id/email", authenticateToken, controller.emailDocument.bind(controller));

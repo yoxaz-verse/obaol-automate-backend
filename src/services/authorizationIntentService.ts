@@ -80,9 +80,17 @@ export const verifyAuthorizationPasskey = async (req: Request, intentId: string,
   row.status = "VERIFIED"; row.authenticationMethod = "PASSKEY"; row.verifiedAt = new Date(); row.challenge = ""; row.audit.push({ event: "VERIFIED", metadata: { method: "PASSKEY" } }); await row.save(); return row;
 };
 
-export const consumeAuthorizationIntent = async (req: Request, intentId: string, action: string, payload: any) => {
+export const consumeAuthorizationIntent = async (
+  req: Request,
+  intentId: string,
+  action: string,
+  payload: any,
+  authenticationMethod?: "PASSKEY" | "EMAIL_OTP",
+) => {
   const hash = authorizationPayloadHash(payload);
-  const row: any = await AuthorizationIntentModel.findOneAndUpdate({ _id: intentId, actorId: req.user?.id, action, payloadHash: hash, status: "VERIFIED", expiresAt: { $gt: new Date() } }, { $set: { status: "CONSUMED", consumedAt: new Date() }, $push: { audit: { event: "CONSUMED", at: new Date() } } }, { new: true });
+  const query: any = { _id: intentId, actorId: req.user?.id, action, payloadHash: hash, status: "VERIFIED", expiresAt: { $gt: new Date() } };
+  if (authenticationMethod) query.authenticationMethod = authenticationMethod;
+  const row: any = await AuthorizationIntentModel.findOneAndUpdate(query, { $set: { status: "CONSUMED", consumedAt: new Date() }, $push: { audit: { event: "CONSUMED", at: new Date() } } }, { new: true });
   if (!row) throw Object.assign(new Error("Fresh authorization is required or the approved details changed."), { statusCode: 401, code: "FRESH_AUTH_REQUIRED" });
   return row;
 };

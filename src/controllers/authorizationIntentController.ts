@@ -4,14 +4,26 @@ import { TradeDocumentModel } from "../database/models/tradeDocument";
 import { sensitiveDocumentPayload } from "../utils/sensitiveDocumentAuthorization";
 import { ensureDefaultDocumentTemplate, resolveTemplateForRender } from "../utils/documentTemplates";
 import { normalizePhoneInput } from "../utils/phone";
+import { AdminModel } from "../database/models/admin";
 
-const allowedActions = new Set(["SIGNATURE_ACTIVATE", "SIGNATURE_REVOKE", "DOCUMENT_ISSUE", "DOCUMENT_EMAIL", "DOCUMENT_WHATSAPP", "DOCUMENT_INVITE"]);
+const allowedActions = new Set(["SIGNATURE_ACTIVATE", "SIGNATURE_REVOKE", "DOCUMENT_ISSUE", "DOCUMENT_EMAIL", "DOCUMENT_WHATSAPP", "DOCUMENT_INVITE", "IMPORT_RESERVATION_DELETE"]);
 
 export class AuthorizationIntentController {
   async create(req: Request, res: Response, next: NextFunction) { try {
     const action = String(req.body?.action || "").toUpperCase();
     if (!allowedActions.has(action)) return res.status(400).json({ success: false, message: "Unsupported sensitive action." });
     let payload = req.body?.payload || {};
+    if (action === "IMPORT_RESERVATION_DELETE") {
+      const isSuperAdmin = String(req.user?.role || "").toLowerCase() === "admin" && await AdminModel.exists({
+        _id: req.user?.id,
+        isSuperAdmin: true,
+        isActive: { $ne: false },
+        isDeleted: { $ne: true },
+      });
+      if (!isSuperAdmin) return res.status(403).json({ success: false, message: "Only a super admin can delete reservations." });
+      payload = { reservationId: String(payload?.reservationId || "").trim() };
+      if (!payload.reservationId) return res.status(400).json({ success: false, message: "Reservation id is required." });
+    }
     if (action.startsWith("DOCUMENT_")) {
       const doc: any = await TradeDocumentModel.findOne({ _id: payload.documentId, isDeleted: { $ne: true } });
       if (!doc) return res.status(404).json({ success: false, message: "Document not found." });

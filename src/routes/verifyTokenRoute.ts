@@ -62,7 +62,7 @@ verifyTokenRoute.get("/", authenticateToken, async (req: any, res) => {
       .select("name email phone isActive isAvailable lastSeenAt")
       .lean();
   } else if (roleLower === "admin") {
-    admin = await AdminModel.findById(req.user.id).select("name email profilePicture").lean();
+    admin = await AdminModel.findById(req.user.id).select("name email profilePicture isSuperAdmin").lean();
   }
 
   if (associateCompanyId) {
@@ -92,6 +92,7 @@ verifyTokenRoute.get("/", authenticateToken, async (req: any, res) => {
       name: associate?.name || operator?.name || supportAgent?.name || admin?.name || req.user.name,
       phone: associate?.phone || operator?.phone || supportAgent?.phone || null,
       role: req.user.role,
+      isSuperAdmin: admin?.isSuperAdmin ?? false,
       profilePictureUrl: (associate?.profilePicture?.objectKey || operator?.profilePicture?.objectKey || admin?.profilePicture?.objectKey)
         ? `/v1/web/profile-pictures/${roleLower === "team" ? "operator" : roleLower === "customer" ? "associate" : roleLower}/${req.user.id}?v=${new Date(associate?.profilePicture?.updatedAt || operator?.profilePicture?.updatedAt || admin?.profilePicture?.updatedAt || 0).getTime()}`
         : null,

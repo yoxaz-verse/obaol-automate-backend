@@ -16,6 +16,8 @@ import { getImportReservationExpiryCutoff } from "../utils/importReservationExpi
 import { AssociateReferralService } from "../services/associateReferral.service";
 import { resolveImportListingAvailabilityStatus } from "../utils/importListingState";
 import { canCompanyCreateImportListing, IMPORTER_COMPANY_CAPABILITY } from "../utils/importAuthorization";
+import { AdminModel } from "../database/models/admin";
+import { consumeAuthorizationIntent } from "../services/authorizationIntentService";
 
 const normalizeRole = (value: unknown) => String(value || "").trim().toLowerCase();
 const isAdminRole = (role: string) => role === "admin";
@@ -901,6 +903,61 @@ export class ImportController {
       await reservation.save();
       await this.recomputeListingState(reservation.listingId as any);
       return res.json({ success: true, data: reservation });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async deleteReservation(req: Request, res: Response, next: NextFunction) {
+    try {
+      const role = normalizeRole(req.user?.role);
+      const adminId = String(req.user?.id || "").trim();
+      const id = String(req.params?.id || "").trim();
+      const authorizationIntentId = String(req.body?.authorizationIntentId || "").trim();
+
+      if (!isAdminRole(role)) {
+        return res.status(403).json({ success: false, message: "Only a super admin can delete reservations." });
+      }
+      if (!Types.ObjectId.isValid(id)) {
+        return res.status(400).json({ success: false, message: "Invalid reservation id." });
+      }
+      if (!authorizationIntentId) {
+        return res.status(400).json({ success: false, message: "Email verification is required before deletion." });
+      }
+
+      const admin = await AdminModel.findOne({
+        _id: adminId,
+        isSuperAdmin: true,
+        isActive: { $ne: false },
+        isDeleted: { $ne: true },
+      }).select("isSuperAdmin").lean();
+      if (!admin) {
+        return res.status(403).json({ success: false, message: "Only a super admin can delete reservations." });
+      }
+      const reservation = await ImportReservationModel.findOne({ _id: id, isDeleted: { $ne: true } });
+      if (!reservation) {
+        return res.status(404).json({ success: false, message: "Reservation not found." });
+      }
+      if (reservation.linkedEnquiryId) {
+        return res.status(409).json({
+          success: false,
+          message: "This reservation is linked to an enquiry and cannot be deleted.",
+        });
+      }
+
+      await consumeAuthorizationIntent(
+        req,
+        authorizationIntentId,
+        "IMPORT_RESERVATION_DELETE",
+        { reservationId: id },
+        "EMAIL_OTP",
+      );
+
+      reservation.isDeleted = true;
+      await reservation.save();
+      await this.recomputeListingState(reservation.listingId as any);
+
+      return res.json({ success: true, message: "Reservation deleted." });
     } catch (error) {
       next(error);
     }

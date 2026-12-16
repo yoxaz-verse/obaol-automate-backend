@@ -32,18 +32,21 @@ describe("RequirementModel", () => {
     expect(row.items[0].awardedCompanyId).toBeNull();
   });
 
-  it("stores a tracking-only custom service with editable stages and plan acceptance", async () => {
+  it("stores an agreed trade as a requirement with seller approval and responsibilities", async () => {
     const row = new RequirementModel({
-      ...valid(), journeyType: "TRACK_EXISTING", serviceCategory: "EMPLOYEE_SYSTEMS", customServiceName: "Employee tracking implementation",
-      fulfilmentStrategy: "TRACK_ONLY", identityVisibility: "PRIVATE", parties: { providerName: "External implementation partner" },
-      trackingPlan: { planKey: "TRACK_STANDARD", label: "Standard tracking", feeAmount: 0, currency: "INR", acceptedAt: new Date(), activationStatus: "PENDING" },
-      stages: [{ key: "KICKOFF", label: "Kickoff", sortOrder: 1, ownerRole: "PROVIDER" }, { key: "GO_LIVE", label: "Go live", sortOrder: 2, ownerRole: "PROVIDER" }],
-      items: [{ type: "CUSTOM_SERVICE", title: "Employee tracking implementation", fulfilmentMethod: "DIRECT_ASSIGN" }],
+      ...valid(), mode: "TRADE", journeyType: "TRACK_EXISTING",
+      fulfilmentStrategy: "TRACK_ONLY", identityVisibility: "PRIVATE", parties: { requesterName: "Buyer Ltd", sellerName: "Seller LLC", sellerEmail: "seller@example.com" },
+      product: { name: "Turmeric", quantity: 50, unit: "MT" }, route: { from: "Kochi", to: "Dubai" },
+      trade: { tradeType: "INTERNATIONAL", creatorRole: "BUYER", incoterm: "CIF", responsibilities: { transportation: "SELLER", qualityTesting: "THIRD_PARTY" } },
+      partyApproval: { status: "PENDING", sellerKind: "EXTERNAL", invitedAt: new Date() },
+      stages: [{ key: "SELLER_CONFIRMED", label: "Seller confirmed", sortOrder: 1, ownerRole: "SELLER" }, { key: "COMPLETED", label: "Completed", sortOrder: 2, ownerRole: "REQUESTER" }],
+      items: [{ type: "TRANSPORTATION", title: "Inland transportation", fulfilmentMethod: "DIRECT_ASSIGN", specifications: { responsibilityOwner: "SELLER" } }],
     });
     await expect(row.validate()).resolves.toBeUndefined();
     expect(row.stages).toHaveLength(2);
-    expect(row.trackingPlan?.activationStatus).toBe("PENDING");
-    expect(row.items[0].type).toBe("CUSTOM_SERVICE");
+    expect(row.partyApproval?.status).toBe("PENDING");
+    expect(row.trade?.responsibilities).toMatchObject({ transportation: "SELLER" });
+    expect(row.items[0].type).toBe("TRANSPORTATION");
   });
 
   it("requires at least one supported requirement item", async () => {

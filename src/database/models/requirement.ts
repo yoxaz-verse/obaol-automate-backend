@@ -44,6 +44,14 @@ const RequirementSchema = new Schema<IRequirement>({
   budget: { amount: { type: Number, min: 0, default: null }, currency: { type: String, uppercase: true, trim: true, default: "INR" }, flexible: { type: Boolean, default: true } },
   urgency: { type: String, enum: ["FLEXIBLE", "STANDARD", "URGENT"], default: "STANDARD" },
   parties: { type: Schema.Types.Mixed, default: {} },
+  trade: { type: Schema.Types.Mixed, default: {} },
+  partyApproval: {
+    status: { type: String, enum: ["NOT_REQUIRED", "PENDING", "APPROVED", "REJECTED"], default: "NOT_REQUIRED" },
+    sellerKind: { type: String, enum: ["REGISTERED", "EXTERNAL"], default: "EXTERNAL" },
+    sellerCompanyId: { type: Schema.Types.ObjectId, ref: "AssociateCompany", default: null },
+    confirmationTokenHash: { type: String, select: false, default: "" }, confirmationExpiresAt: { type: Date, default: null }, respondedAt: { type: Date, default: null },
+    invitedAt: { type: Date, default: null }, approvedAt: { type: Date, default: null }, rejectedAt: { type: Date, default: null },
+  },
   trackingPlan: {
     planKey: { type: String, trim: true, default: "" }, label: { type: String, trim: true, default: "" },
     feeAmount: { type: Number, min: 0, default: null }, currency: { type: String, uppercase: true, trim: true, default: "INR" },

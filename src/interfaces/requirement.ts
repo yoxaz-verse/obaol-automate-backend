@@ -28,6 +28,8 @@ export interface IRequirement extends Document {
   budget?: { amount?: number | null; currency?: string; flexible?: boolean };
   urgency?: "FLEXIBLE" | "STANDARD" | "URGENT";
   parties?: Record<string, unknown>;
+  trade?: Record<string, unknown>;
+  partyApproval?: { status?: "NOT_REQUIRED" | "PENDING" | "APPROVED" | "REJECTED"; sellerKind?: "REGISTERED" | "EXTERNAL"; sellerCompanyId?: Types.ObjectId | null; confirmationTokenHash?: string; confirmationExpiresAt?: Date | null; respondedAt?: Date | null; invitedAt?: Date | null; approvedAt?: Date | null; rejectedAt?: Date | null };
   trackingPlan?: { planKey?: string; label?: string; feeAmount?: number | null; currency?: string; acceptedAt?: Date | null; activationStatus?: "NOT_REQUIRED" | "PENDING" | "ACTIVE" | "REJECTED" };
   createdBy: Types.ObjectId;
   ownerCompanyId?: Types.ObjectId | null;

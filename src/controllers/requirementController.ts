@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { createHash, randomBytes } from "crypto";
 import { Types } from "mongoose";
 import { RequirementModel } from "../database/models/requirement";
 import { AssociateModel } from "../database/models/associate";
@@ -6,6 +7,7 @@ import { AssociateCompanyModel } from "../database/models/associateCompany";
 import { OrderModel } from "../database/models/order";
 import { REQUIREMENT_ITEM_TYPES } from "../interfaces/requirement";
 import { InlandVehicleModel } from "../database/models/inlandTransportation";
+import { sendOperationalNotificationEmail } from "../utils/mailer";
 import {
   matchesRequirementTypeByCompanyFunctions,
   requirementTypeToCompanyFunctionSlugs,
@@ -32,6 +34,7 @@ const actor = async (req: Request) => {
 };
 
 const reference = () => `REQ-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+const tokenHash = (value: string) => createHash("sha256").update(value).digest("hex");
 const escaped = (value: unknown) => String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const customProviderQuery = (row: any, item: any) => {
   const phrases = [row.serviceCategory, row.customServiceName, item.title]
@@ -132,7 +135,7 @@ export class RequirementController {
       const who = await actor(req);
       if (!who) return res.status(403).json({ success: false, message: "Not allowed." });
       const journeyType = String(req.body?.journeyType || (req.body?.mode === "TRADE" ? "BUY_PRODUCT" : "HIRE_SERVICE")).toUpperCase();
-      const mode = journeyType === "BUY_PRODUCT" ? "TRADE" : "SERVICE_ONLY";
+      const mode = journeyType === "HIRE_SERVICE" ? "SERVICE_ONLY" : "TRADE";
       const title = String(req.body?.title || "").trim();
       const items = normalizeItems(req.body?.items);
       const fulfilmentStrategy = String(req.body?.fulfilmentStrategy || (journeyType === "TRACK_EXISTING" ? "TRACK_ONLY" : "MATCHED_BIDDING")).toUpperCase();
@@ -141,12 +144,44 @@ export class RequirementController {
       if (!fulfilmentStrategies.has(fulfilmentStrategy) || !identityPolicies.has(identityVisibility)) return res.status(400).json({ success: false, message: "Fulfilment or identity visibility is invalid." });
       if (items.some((item: any) => !itemTypes.has(item.type) || !item.title || !["MATCHED_BIDDING", "INVITE_ONLY", "DIRECT_ASSIGN"].includes(item.fulfilmentMethod))) return res.status(400).json({ success: false, message: "One or more requirement items are invalid." });
       if (mode === "TRADE" && !String(req.body?.product?.name || "").trim()) return res.status(400).json({ success: false, message: "A product is required for trade requirements." });
+      if (journeyType === "TRACK_EXISTING") {
+        const seller = req.body?.parties || {};
+        const trade = req.body?.trade || {};
+        if (!String(seller.sellerName || seller.providerName || "").trim()) return res.status(400).json({ success: false, message: "The agreed seller is required." });
+        if (!String(seller.sellerEmail || seller.providerEmail || seller.sellerPhone || "").trim()) return res.status(400).json({ success: false, message: "A seller email or phone number is required for confirmation." });
+        if (!String(req.body?.route?.from || "").trim() || !String(req.body?.route?.to || "").trim()) return res.status(400).json({ success: false, message: "Origin and destination are required for an existing trade." });
+        if (!String(trade.tradeType || "").trim()) return res.status(400).json({ success: false, message: "Trade type is required." });
+      }
       const preferenceError = await validatePreferredTransport(items); if (preferenceError) return res.status(400).json({ success: false, message: preferenceError });
-      const trackingRequested = journeyType === "TRACK_EXISTING";
-      const plan = req.body?.trackingPlan || {};
-      const row = await RequirementModel.create({ reference: reference(), mode, journeyType, serviceCategory: req.body?.serviceCategory || "", customServiceName: req.body?.customServiceName || "", title, description: req.body?.description, visibility: fulfilmentStrategy === "TRACK_ONLY" ? "PRIVATE" : req.body?.visibility || "MATCHED", identityVisibility, fulfilmentStrategy, budget: req.body?.budget || {}, urgency: req.body?.urgency || "STANDARD", parties: req.body?.parties || {}, trackingPlan: trackingRequested ? { planKey: plan.planKey || "TRACK_STANDARD", label: plan.label || "Standard tracking", feeAmount: Number(plan.feeAmount || 0), currency: plan.currency || "INR", acceptedAt: plan.accepted ? new Date() : null, activationStatus: plan.accepted ? "PENDING" : "NOT_REQUIRED" } : { activationStatus: "NOT_REQUIRED" }, createdBy: who.userId, ownerCompanyId: who.companyId || null, product: req.body?.product || {}, route: req.body?.route || {}, targetDate: req.body?.targetDate || null, attachments: req.body?.attachments || [], items, stages: normalizeStages(req.body?.stages, journeyType), activity: [{ action: "CREATED", actorId: who.userId }] });
-      return res.status(201).json({ success: true, data: row });
+      const trackedTrade = journeyType === "TRACK_EXISTING";
+      const confirmationToken = trackedTrade ? randomBytes(32).toString("base64url") : "";
+      const partyApproval = trackedTrade ? { status: "PENDING", sellerKind: Types.ObjectId.isValid(req.body?.parties?.sellerCompanyId) ? "REGISTERED" : "EXTERNAL", sellerCompanyId: Types.ObjectId.isValid(req.body?.parties?.sellerCompanyId) ? req.body.parties.sellerCompanyId : null, confirmationTokenHash: tokenHash(confirmationToken), confirmationExpiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), invitedAt: new Date() } : { status: "NOT_REQUIRED" };
+      const row = await RequirementModel.create({ reference: reference(), mode, journeyType, serviceCategory: trackedTrade ? "" : req.body?.serviceCategory || "", customServiceName: trackedTrade ? "" : req.body?.customServiceName || "", title, description: req.body?.description, visibility: trackedTrade ? "PRIVATE" : req.body?.visibility || "MATCHED", identityVisibility: trackedTrade ? "PRIVATE" : identityVisibility, fulfilmentStrategy, budget: trackedTrade ? {} : req.body?.budget || {}, urgency: trackedTrade ? "STANDARD" : req.body?.urgency || "STANDARD", parties: req.body?.parties || {}, trade: trackedTrade ? req.body?.trade || {} : {}, partyApproval, trackingPlan: { activationStatus: "NOT_REQUIRED" }, createdBy: who.userId, ownerCompanyId: who.companyId || null, product: req.body?.product || {}, route: req.body?.route || {}, targetDate: trackedTrade ? null : req.body?.targetDate || null, attachments: req.body?.attachments || [], items, stages: normalizeStages(req.body?.stages, journeyType), activity: [{ action: "CREATED", actorId: who.userId }, ...(trackedTrade ? [{ action: "SELLER_CONFIRMATION_REQUESTED", actorId: who.userId }] : [])] });
+      if (trackedTrade && req.body?.parties?.sellerEmail) {
+        sendOperationalNotificationEmail({ toEmail: String(req.body.parties.sellerEmail), title: "Confirm an agreed trade", moduleLabel: "Requirements", summary: `${req.body?.parties?.requesterName || "A buyer"} recorded an agreed trade for your confirmation. Review the terms before execution begins.`, route: `/requirements/confirm/${confirmationToken}`, reference: row.reference }).catch((error) => console.warn(`[requirement-confirmation] ${error.message}`));
+      }
+      const responseData: any = row.toObject();
+      if (responseData.partyApproval) delete responseData.partyApproval.confirmationTokenHash;
+      return res.status(201).json({ success: true, data: responseData });
     } catch (error: any) { return res.status(500).json({ success: false, message: error.message }); }
+  };
+
+  getGuestConfirmation = async (req: Request, res: Response) => {
+    const hash = tokenHash(String(req.params.token || ""));
+    const row: any = await RequirementModel.findOne({ "partyApproval.confirmationTokenHash": hash }).select("+partyApproval.confirmationTokenHash").lean();
+    if (!row || row.partyApproval?.status !== "PENDING" || !row.partyApproval?.confirmationExpiresAt || new Date(row.partyApproval.confirmationExpiresAt).getTime() < Date.now()) return res.status(404).json({ success: false, message: "This confirmation link is invalid or has expired." });
+    return res.json({ success: true, data: { reference: row.reference, title: row.title, description: row.description, product: row.product, route: row.route, trade: row.trade, parties: { requesterName: row.parties?.requesterName, sellerName: row.parties?.sellerName || row.parties?.providerName }, attachments: row.attachments, status: row.partyApproval.status, expiresAt: row.partyApproval.confirmationExpiresAt } });
+  };
+
+  respondGuestConfirmation = async (req: Request, res: Response) => {
+    const hash = tokenHash(String(req.params.token || ""));
+    const row: any = await RequirementModel.findOne({ "partyApproval.confirmationTokenHash": hash }).select("+partyApproval.confirmationTokenHash");
+    if (!row || row.partyApproval?.status !== "PENDING" || !row.partyApproval?.confirmationExpiresAt || new Date(row.partyApproval.confirmationExpiresAt).getTime() < Date.now()) return res.status(404).json({ success: false, message: "This confirmation link is invalid or has expired." });
+    const decision = String(req.body?.decision || "").toUpperCase();
+    if (!['APPROVED', 'REJECTED'].includes(decision)) return res.status(400).json({ success: false, message: "Choose approve or reject." });
+    row.partyApproval.status = decision; row.partyApproval.respondedAt = new Date(); row.partyApproval.approvedAt = decision === "APPROVED" ? new Date() : null; row.partyApproval.rejectedAt = decision === "REJECTED" ? new Date() : null; row.partyApproval.confirmationTokenHash = "";
+    row.activity.push({ action: `SELLER_${decision}`, actorId: row.createdBy, metadata: { guest: true } }); await row.save();
+    return res.json({ success: true, data: { reference: row.reference, decision } });
   };
 
   list = async (req: Request, res: Response) => {
@@ -189,7 +224,7 @@ export class RequirementController {
     const who = await actor(req); const row: any = await RequirementModel.findById(req.params.id);
     if (!who || !row || (role(req) !== "admin" && !owns(row, who))) return res.status(row ? 403 : 404).json({ success: false, message: row ? "Not allowed." : "Requirement not found." });
     if (row.status !== "DRAFT") return res.status(409).json({ success: false, message: "Only draft requirements can be edited." });
-    for (const key of ["title", "description", "visibility", "identityVisibility", "fulfilmentStrategy", "serviceCategory", "customServiceName", "budget", "urgency", "parties", "product", "route", "targetDate", "attachments"] as const) if (Object.prototype.hasOwnProperty.call(req.body, key)) row[key] = req.body[key];
+    for (const key of ["title", "description", "visibility", "identityVisibility", "fulfilmentStrategy", "serviceCategory", "customServiceName", "budget", "urgency", "parties", "trade", "product", "route", "targetDate", "attachments"] as const) if (Object.prototype.hasOwnProperty.call(req.body, key)) row[key] = req.body[key];
     if (req.body.stages) row.stages = normalizeStages(req.body.stages, row.journeyType || "HIRE_SERVICE");
     if (req.body.items) { const items = normalizeItems(req.body.items); const preferenceError = await validatePreferredTransport(items); if (preferenceError) return res.status(400).json({ success: false, message: preferenceError }); row.items = items; }
     row.activity.push({ action: "UPDATED", actorId: who.userId }); await row.save(); return res.json({ success: true, data: row });
@@ -200,7 +235,7 @@ export class RequirementController {
     if (!who || !row || (role(req) !== "admin" && !owns(row, who))) return res.status(row ? 403 : 404).json({ success: false, message: row ? "Not allowed." : "Requirement not found." });
     if (row.status !== "DRAFT") return res.status(409).json({ success: false, message: "Only draft requirements can be published." });
     const preferenceError = await validatePreferredTransport(row.items); if (preferenceError) return res.status(409).json({ success: false, message: preferenceError });
-    if (row.journeyType === "TRACK_EXISTING" && row.trackingPlan?.activationStatus !== "ACTIVE") return res.status(409).json({ success: false, message: "An administrator must activate the accepted tracking plan before launch." });
+    if (row.journeyType === "TRACK_EXISTING" && row.partyApproval?.status !== "APPROVED") return res.status(409).json({ success: false, message: "The seller must confirm the agreed trade before execution begins." });
     const matched = await Promise.all(row.items.map(async (item: any) =>
       item.fulfilmentMethod === "MATCHED_BIDDING" ? matchedCompaniesForItem(row, item) : []
     ));

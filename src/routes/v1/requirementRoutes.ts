@@ -5,6 +5,8 @@ import { requireSidebarEntitlement } from "../../middlewares/sidebarEntitlement"
 
 const router = Router();
 const controller = new RequirementController();
+router.get("/guest/:token", controller.getGuestConfirmation);
+router.post("/guest/:token/respond", controller.respondGuestConfirmation);
 router.use(authenticateToken);
 router.use(requireSidebarEntitlement("/dashboard/requirements"));
 router.post("/", controller.create);

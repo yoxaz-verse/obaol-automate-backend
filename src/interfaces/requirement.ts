@@ -33,7 +33,7 @@ export interface IRequirement extends Document {
   trackingPlan?: { planKey?: string; label?: string; feeAmount?: number | null; currency?: string; acceptedAt?: Date | null; activationStatus?: "NOT_REQUIRED" | "PENDING" | "ACTIVE" | "REJECTED" };
   createdBy: Types.ObjectId;
   ownerCompanyId?: Types.ObjectId | null;
-  product?: { name?: string; variant?: string; quantity?: number; unit?: string };
+  product?: { productId?: Types.ObjectId | null; variantId?: Types.ObjectId | null; name?: string; variant?: string; quantity?: number; unit?: string };
   route?: Record<string, unknown>;
   targetDate?: Date | null;
   attachments?: Array<{ name: string; url: string }>;

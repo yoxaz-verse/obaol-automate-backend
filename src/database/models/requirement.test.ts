@@ -33,10 +33,11 @@ describe("RequirementModel", () => {
   });
 
   it("stores an agreed trade as a requirement with seller approval and responsibilities", async () => {
+    const productId = new Types.ObjectId(); const variantId = new Types.ObjectId();
     const row = new RequirementModel({
       ...valid(), mode: "TRADE", journeyType: "TRACK_EXISTING",
       fulfilmentStrategy: "TRACK_ONLY", identityVisibility: "PRIVATE", parties: { requesterName: "Buyer Ltd", sellerName: "Seller LLC", sellerEmail: "seller@example.com" },
-      product: { name: "Turmeric", quantity: 50, unit: "MT" }, route: { from: "Kochi", to: "Dubai" },
+      product: { productId, variantId, name: "Turmeric", variant: "Finger", quantity: 50, unit: "MT" }, route: { from: "Kochi", to: "Dubai" },
       trade: { tradeType: "INTERNATIONAL", creatorRole: "BUYER", incoterm: "CIF", responsibilities: { transportation: "SELLER", qualityTesting: "THIRD_PARTY" } },
       partyApproval: { status: "PENDING", sellerKind: "EXTERNAL", invitedAt: new Date() },
       stages: [{ key: "SELLER_CONFIRMED", label: "Seller confirmed", sortOrder: 1, ownerRole: "SELLER" }, { key: "COMPLETED", label: "Completed", sortOrder: 2, ownerRole: "REQUESTER" }],
@@ -46,12 +47,19 @@ describe("RequirementModel", () => {
     expect(row.stages).toHaveLength(2);
     expect(row.partyApproval?.status).toBe("PENDING");
     expect(row.trade?.responsibilities).toMatchObject({ transportation: "SELLER" });
+    expect(String(row.product?.productId)).toBe(String(productId));
+    expect(String(row.product?.variantId)).toBe(String(variantId));
     expect(row.items[0].type).toBe("TRANSPORTATION");
   });
 
   it("requires at least one supported requirement item", async () => {
     const row = new RequirementModel({ ...valid(), items: [] });
     await expect(row.validate()).rejects.toThrow("At least one requirement item is required");
+  });
+
+  it("rejects a non-positive product quantity", async () => {
+    const row = new RequirementModel({ ...valid(), mode: "TRADE", journeyType: "BUY_PRODUCT", product: { name: "Turmeric", quantity: 0, unit: "MT" } });
+    await expect(row.validate()).rejects.toThrow("Product quantity must be greater than zero");
   });
 
   it("rejects unsupported service types", async () => {

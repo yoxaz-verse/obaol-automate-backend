@@ -35,6 +35,14 @@ const actor = async (req: Request) => {
 
 const reference = () => `REQ-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 const tokenHash = (value: string) => createHash("sha256").update(value).digest("hex");
+const normalizeProduct = (value: any) => ({
+  productId: Types.ObjectId.isValid(value?.productId) ? new Types.ObjectId(value.productId) : null,
+  variantId: Types.ObjectId.isValid(value?.variantId) ? new Types.ObjectId(value.variantId) : null,
+  name: String(value?.name || "").trim(),
+  variant: String(value?.variant || "").trim(),
+  quantity: Number(value?.quantity),
+  unit: String(value?.unit || "").trim(),
+});
 const escaped = (value: unknown) => String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const customProviderQuery = (row: any, item: any) => {
   const phrases = [row.serviceCategory, row.customServiceName, item.title]
@@ -138,12 +146,15 @@ export class RequirementController {
       const mode = journeyType === "HIRE_SERVICE" ? "SERVICE_ONLY" : "TRADE";
       const title = String(req.body?.title || "").trim();
       const items = normalizeItems(req.body?.items);
+      const product = normalizeProduct(req.body?.product);
       const fulfilmentStrategy = String(req.body?.fulfilmentStrategy || (journeyType === "TRACK_EXISTING" ? "TRACK_ONLY" : "MATCHED_BIDDING")).toUpperCase();
       const identityVisibility = String(req.body?.identityVisibility || "AFTER_AWARD").toUpperCase();
       if (!journeys.has(journeyType) || !title || !items.length) return res.status(400).json({ success: false, message: "Journey, title, and at least one need are required." });
       if (!fulfilmentStrategies.has(fulfilmentStrategy) || !identityPolicies.has(identityVisibility)) return res.status(400).json({ success: false, message: "Fulfilment or identity visibility is invalid." });
       if (items.some((item: any) => !itemTypes.has(item.type) || !item.title || !["MATCHED_BIDDING", "INVITE_ONLY", "DIRECT_ASSIGN"].includes(item.fulfilmentMethod))) return res.status(400).json({ success: false, message: "One or more requirement items are invalid." });
-      if (mode === "TRADE" && !String(req.body?.product?.name || "").trim()) return res.status(400).json({ success: false, message: "A product is required for trade requirements." });
+      if (mode === "TRADE" && !product.name) return res.status(400).json({ success: false, message: "A product is required for trade requirements." });
+      if (mode === "TRADE" && (!Number.isFinite(product.quantity) || product.quantity <= 0)) return res.status(400).json({ success: false, message: "A quantity greater than zero is required for trade requirements." });
+      if (mode === "TRADE" && !product.unit) return res.status(400).json({ success: false, message: "A unit is required for trade requirements." });
       if (journeyType === "TRACK_EXISTING") {
         const seller = req.body?.parties || {};
         const trade = req.body?.trade || {};
@@ -156,7 +167,7 @@ export class RequirementController {
       const trackedTrade = journeyType === "TRACK_EXISTING";
       const confirmationToken = trackedTrade ? randomBytes(32).toString("base64url") : "";
       const partyApproval = trackedTrade ? { status: "PENDING", sellerKind: Types.ObjectId.isValid(req.body?.parties?.sellerCompanyId) ? "REGISTERED" : "EXTERNAL", sellerCompanyId: Types.ObjectId.isValid(req.body?.parties?.sellerCompanyId) ? req.body.parties.sellerCompanyId : null, confirmationTokenHash: tokenHash(confirmationToken), confirmationExpiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), invitedAt: new Date() } : { status: "NOT_REQUIRED" };
-      const row = await RequirementModel.create({ reference: reference(), mode, journeyType, serviceCategory: trackedTrade ? "" : req.body?.serviceCategory || "", customServiceName: trackedTrade ? "" : req.body?.customServiceName || "", title, description: req.body?.description, visibility: trackedTrade ? "PRIVATE" : req.body?.visibility || "MATCHED", identityVisibility: trackedTrade ? "PRIVATE" : identityVisibility, fulfilmentStrategy, budget: trackedTrade ? {} : req.body?.budget || {}, urgency: trackedTrade ? "STANDARD" : req.body?.urgency || "STANDARD", parties: req.body?.parties || {}, trade: trackedTrade ? req.body?.trade || {} : {}, partyApproval, trackingPlan: { activationStatus: "NOT_REQUIRED" }, createdBy: who.userId, ownerCompanyId: who.companyId || null, product: req.body?.product || {}, route: req.body?.route || {}, targetDate: trackedTrade ? null : req.body?.targetDate || null, attachments: req.body?.attachments || [], items, stages: normalizeStages(req.body?.stages, journeyType), activity: [{ action: "CREATED", actorId: who.userId }, ...(trackedTrade ? [{ action: "SELLER_CONFIRMATION_REQUESTED", actorId: who.userId }] : [])] });
+      const row = await RequirementModel.create({ reference: reference(), mode, journeyType, serviceCategory: trackedTrade ? "" : req.body?.serviceCategory || "", customServiceName: trackedTrade ? "" : req.body?.customServiceName || "", title, description: req.body?.description, visibility: trackedTrade ? "PRIVATE" : req.body?.visibility || "MATCHED", identityVisibility: trackedTrade ? "PRIVATE" : identityVisibility, fulfilmentStrategy, budget: trackedTrade ? {} : req.body?.budget || {}, urgency: trackedTrade ? "STANDARD" : req.body?.urgency || "STANDARD", parties: req.body?.parties || {}, trade: trackedTrade ? req.body?.trade || {} : {}, partyApproval, trackingPlan: { activationStatus: "NOT_REQUIRED" }, createdBy: who.userId, ownerCompanyId: who.companyId || null, product: mode === "TRADE" ? product : {}, route: req.body?.route || {}, targetDate: trackedTrade ? null : req.body?.targetDate || null, attachments: req.body?.attachments || [], items, stages: normalizeStages(req.body?.stages, journeyType), activity: [{ action: "CREATED", actorId: who.userId }, ...(trackedTrade ? [{ action: "SELLER_CONFIRMATION_REQUESTED", actorId: who.userId }] : [])] });
       if (trackedTrade && req.body?.parties?.sellerEmail) {
         sendOperationalNotificationEmail({ toEmail: String(req.body.parties.sellerEmail), title: "Confirm an agreed trade", moduleLabel: "Requirements", summary: `${req.body?.parties?.requesterName || "A buyer"} recorded an agreed trade for your confirmation. Review the terms before execution begins.`, route: `/requirements/confirm/${confirmationToken}`, reference: row.reference }).catch((error) => console.warn(`[requirement-confirmation] ${error.message}`));
       }

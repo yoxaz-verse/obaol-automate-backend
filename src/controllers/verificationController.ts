@@ -23,7 +23,7 @@ export const sendOTP = async (req: Request, res: Response) => {
   if (!userId || !userType || !method) {
     return res.status(400).json({ message: "Missing required parameters" });
   }
-  if (method === "whatsapp" && (userType === "Operator" || (userType === "Associate" && !featureFlags.associateWhatsappIntegration))) {
+  if (method === "whatsapp" && !featureFlags.whatsappOtpVerification) {
     return res.status(403).json({ success: false, message: "WhatsApp authentication is temporarily unavailable." });
   }
 
@@ -31,7 +31,7 @@ export const sendOTP = async (req: Request, res: Response) => {
     const model: any = userType === "Associate" ? AssociateModel : userType === "Operator" ? OperatorModel : null;
     const user: any = model ? await model.findById(userId).select("email phone").lean() : null;
     if (!user || !["email", "whatsapp"].includes(method)) return res.status(400).json({ success: false, message: "Invalid verification method." });
-    await verificationService.initiateVerification(
+    const attempt = await verificationService.initiateVerification(
       userId,
       userType,
       method as "email" | "whatsapp",
@@ -41,7 +41,7 @@ export const sendOTP = async (req: Request, res: Response) => {
       req.language,
       { authEmailType: "signup_otp", phone: user.phone }
     );
-    res.status(200).json({ message: `OTP sent to ${userType}` });
+    res.status(200).json({ success: true, message: `OTP sent to ${userType}`, data: attempt });
   } catch (error: any) {
     res.status(500).json({ message: error.message });
   }
@@ -56,7 +56,7 @@ export const verifyOTP = async (req: Request, res: Response) => {
   if (!userId || !userType || !method || !code) {
     return res.status(400).json({ message: "Missing required parameters" });
   }
-  if (method === "whatsapp" && (userType === "Operator" || (userType === "Associate" && !featureFlags.associateWhatsappIntegration))) {
+  if (method === "whatsapp" && !featureFlags.whatsappOtpVerification) {
     return res.status(403).json({ success: false, message: "WhatsApp authentication is temporarily unavailable." });
   }
 
@@ -104,21 +104,42 @@ export const verifyOTP = async (req: Request, res: Response) => {
 export const checkVerificationStatus = async (req: Request, res: Response) => {
   const userId = req.user?.id;
   const userType = normalizeAuthRole(req.user?.role);
-  const { method } = req.body;
+  const { method, attemptId } = req.body;
 
   if (!userId || !method || !userType) {
     return res.status(400).json({ message: "Missing parameters" });
   }
 
   try {
-    const record = await VerificationModel.findOne({
+    const filter: any = {
       userId,
       userType,
-      method
-    }).sort({ createdAt: -1 });
+      method: String(method).toLowerCase() === "phone" ? "whatsapp" : String(method).toLowerCase(),
+    };
+    if (attemptId) {
+      if (!/^[a-f\d]{24}$/i.test(String(attemptId))) return res.status(400).json({ success: false, message: "Invalid verification attempt." });
+      filter._id = attemptId;
+    }
+    const record: any = await VerificationModel.findOne(filter).sort({ createdAt: -1 }).lean();
 
     const verified = record?.verified === true;
-    return res.status(200).json({ verified });
+    const rawStatus = String(record?.deliveryStatus || "").toUpperCase();
+    const deliveryStatus = rawStatus === "FAILED"
+      ? "failed"
+      : ["DELIVERED", "READ"].includes(rawStatus)
+        ? "delivered"
+        : ["SENT", "QUEUED"].includes(rawStatus)
+          ? "sent"
+          : "pending";
+    return res.status(200).json({
+      success: true,
+      data: {
+        verified,
+        deliveryStatus,
+        failureCode: deliveryStatus === "failed" ? String(record?.deliveryFailureCode || "META_DELIVERY_FAILED") : "",
+        expiresAt: record?.expiresAt || null,
+      },
+    });
   } catch (err: any) {
     return res.status(500).json({ message: err.message });
   }
@@ -193,8 +214,7 @@ export const sendOtpForExistingEmail = async (req: Request, res: Response) => {
 
   try {
     const found: any = await findUserByIdentifier(lookup);
-    const whatsappAllowed = deliveryMethod !== "whatsapp"
-      || (found?.userType === "Associate" && featureFlags.associateWhatsappIntegration);
+    const whatsappAllowed = deliveryMethod !== "whatsapp";
     if (found && whatsappAllowed && (found.userType === "Associate" || found.userType === "Operator") && !toBlockedResponsePayload(found)) {
       await verificationService.initiateVerification(
         found.id,
@@ -227,7 +247,7 @@ export const verifyOtpForExistingEmail = async (req: Request, res: Response) => 
     if (!found) {
       return res.status(400).json({ success: false, code: "OTP_EXPIRED", message: "Invalid or expired verification code." });
     }
-    if (deliveryMethod === "whatsapp" && (found.userType === "Operator" || (found.userType === "Associate" && !featureFlags.associateWhatsappIntegration))) {
+    if (deliveryMethod === "whatsapp") {
       return res.status(400).json({ success: false, code: "OTP_EXPIRED", message: "Invalid or expired verification code." });
     }
     const verified = await verificationService.verify(found.id, found.userType, String(code), deliveryMethod);

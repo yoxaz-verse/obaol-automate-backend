@@ -76,7 +76,14 @@ class VerificationService extends BaseService {
             }
         }
 
-        return { success: true, message: `OTP sent to ${normalizedMethod}` };
+        return {
+          success: true,
+          message: `OTP sent to ${normalizedMethod}`,
+          attemptId: String(record._id),
+          method: normalizedMethod,
+          deliveryStatus: normalizedMethod === "whatsapp" ? String((record as any).deliveryStatus || "SENT") : "DELIVERED",
+          expiresAt,
+        };
     }
 
     public async verify(userId: string, userType: string, code: string, method: string) {

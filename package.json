@@ -28,6 +28,7 @@
     "audit:variant-rate-companies": "ts-node src/scripts/reconcileVariantRateCompanies.ts",
     "repair:variant-rate-companies": "ts-node src/scripts/reconcileVariantRateCompanies.ts --apply",
     "backfill:variant-rate-commission": "ts-node src/scripts/backfill-variant-rate-commission.ts",
+    "backfill:variant-rate-listing-cycles": "ts-node src/scripts/backfill-variant-rate-listing-cycles.ts",
     "backfill:catalog-moderation": "ts-node src/scripts/backfill-catalog-moderation.ts",
     "backfill:associate-referral-codes": "ts-node src/scripts/backfill-associate-referral-codes.ts",
     "backfill:associate-referral-activities": "ts-node src/scripts/backfillAssociateReferralActivities.ts",

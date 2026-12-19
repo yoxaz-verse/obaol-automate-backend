@@ -51,6 +51,8 @@ const VariantRateSchema: Schema = new Schema({
   // ✅ NEW FIELD
   lastLiveAt: { type: Date, default: null }, // ⏳ Tracks when isLive was turned true
   lastLiveDate: { type: Date, default: null },
+  firstLiveAt: { type: Date, default: null, index: true },
+  listingCycleStartedAt: { type: Date, default: null, index: true },
   unpublishedAt: { type: Date, default: null, index: true },
   unit: { type: String, default: 'KG', enum: ['KG', 'MT', 'Quintal'] },
   isConventional: { type: Boolean, default: true, index: true },
@@ -81,6 +83,7 @@ VariantRateSchema.index({ isDeleted: 1, associateCompany: 1, isLive: 1 });
 VariantRateSchema.index({ isDeleted: 1, productVariant: 1, isLive: 1 });
 VariantRateSchema.index({ isDeleted: 1, isLive: 1, lastLiveDate: 1, createdAt: -1 });
 VariantRateSchema.index({ isDeleted: 1, isLive: 1, unpublishedAt: 1, createdAt: -1 });
+VariantRateSchema.index({ isDeleted: 1, associate: 1, listingCycleStartedAt: -1 });
 VariantRateSchema.index({ isLive: 1, isDeleted: 1, isDemo: 1, productVariant: 1, associate: 1, associateCompany: 1 });
 VariantRateSchema.index({ isDeleted: 1, isLive: 1, isConventional: 1, isNatural: 1, isOrganic: 1, isIpmQuality: 1, isGiTagged: 1 });
 VariantRateSchema.index({ approvalStatus: 1, isLive: 1, isDeleted: 1, productVariant: 1 });
@@ -131,6 +134,8 @@ VariantRateSchema.pre<IVariantRate>("save", function (next) {
     if (newDate) {
       this.lastLiveAt = newDate;
       this.lastLiveDate = newDate;
+      if (!this.firstLiveAt) this.firstLiveAt = newDate;
+      if (!this.listingCycleStartedAt) this.listingCycleStartedAt = newDate;
       this.unpublishedAt = null;
     } else {
       this.unpublishedAt = now;

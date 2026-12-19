@@ -22,6 +22,8 @@ export interface IVariantRate extends Document {
   updatedAt?: Date;
   lastLiveAt?: Date;
   lastLiveDate?: Date;
+  firstLiveAt?: Date;
+  listingCycleStartedAt?: Date;
   unpublishedAt?: Date | null;
 
   // ✅ NEW FIELDS
@@ -76,6 +78,8 @@ export interface ICreateVariantRate {
   hiddenDraftOf?: Types.ObjectId;
   lastLiveAt?: Date;
   lastLiveDate?: Date;
+  firstLiveAt?: Date;
+  listingCycleStartedAt?: Date;
   unpublishedAt?: Date | null;
   unit?: string;
   sourceInventory?: Types.ObjectId | null;
@@ -123,6 +127,8 @@ export interface IUpdateVariantRate {
   hiddenDraftOf?: Types.ObjectId;
   lastLiveAt?: Date;
   lastLiveDate?: Date;
+  firstLiveAt?: Date;
+  listingCycleStartedAt?: Date;
   unpublishedAt?: Date | null;
   unit?: string;
   isDemo?: boolean;

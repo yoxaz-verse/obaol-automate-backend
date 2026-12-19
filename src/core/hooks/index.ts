@@ -35,6 +35,8 @@ import { associateGovernanceWriteHook, companyGovernanceWriteHook } from "./comp
 import { variantRateClassificationPreReadHook, variantRateClassificationPreWriteHook } from "./productClassificationHook";
 import { variantRateLifecyclePreWriteHook } from "./variantRateLifecycleHook";
 import { variantRateListingLockPreWriteHook } from "./variantRateListingLockHook";
+import { variantRateListingPolicyView } from "../policies/variantRateListingPolicy";
+import { CatalogModerationAuditModel } from "../../database/models/catalogModerationAudit";
 import { syncVariantRateAvailability } from "../../services/variantRateFreshnessService";
 import { associateCompanyPendingLabPreWriteHook } from "./pendingListingHooks";
 import {
@@ -113,13 +115,37 @@ export const registerAllHooks = () => {
         return nextPayload;
     });
     HookDispatcher.registerPostWrite("variant-rates", async (entityName: any, payload: any, mode: any, req: any) => {
+        if (
+            String(req?.user?.role || "").toLowerCase() === "admin" &&
+            [ExecutionMode.UPDATE, ExecutionMode.DELETE].includes(mode) &&
+            payload?._id &&
+            req?.user?.id
+        ) {
+            const before = req.variantRateAdminAuditBefore || null;
+            await CatalogModerationAuditModel.create({
+                entityType: "variantRate",
+                entityId: payload._id,
+                action: mode === ExecutionMode.DELETE ? "ADMIN_DELETE" : "ADMIN_EDIT",
+                before,
+                after: mode === ExecutionMode.DELETE ? null : payload,
+                actorId: req.user.id,
+                actorRole: "Admin",
+            });
+        }
         await variantRateNotificationPostWriteHook(entityName, payload, mode, req);
         if (mode === ExecutionMode.UPDATE && payload?._id) {
             await syncVariantRateAvailability([payload._id], Boolean(payload.isLive));
         }
         return await variantRateInventoryLinkHook(payload, mode, undefined, req);
     });
-    HookDispatcher.registerPostRead("variant-rates", variantRateLocationPostReadHook);
+    HookDispatcher.registerPostRead("variant-rates", async (rows: any[]) => {
+        const located = await variantRateLocationPostReadHook(rows);
+        const now = Date.now();
+        return located.map((row: any) => ({
+            ...row,
+            listingPolicy: variantRateListingPolicyView(row, now),
+        }));
+    });
 
     // Company capability masters are admin managed and soft-deactivation only.
     HookDispatcher.registerPreWrite("company-functions", companyFunctionMasterWriteHook);

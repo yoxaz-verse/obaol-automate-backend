@@ -4,7 +4,9 @@ import { ProductModel } from "../../database/models/product";
 import { ProductVariantModel } from "../../database/models/productVariant";
 import { AssociateModel } from "../../database/models/associate";
 import { AssociateCompanyModel } from "../../database/models/associateCompany";
+import { VariantRateModel } from "../../database/models/variantRate";
 import { ExecutionMode, HookFunction } from "../types";
+import { evaluateVariantRateListingPolicy } from "../policies/variantRateListingPolicy";
 import { assertAccessibleParent, eligibleApprovedVariantIds, getApprovedAssociateContext, getEnquiryEligibleVariantRateFilter } from "../../services/catalogModeration.service";
 
 const entityField = (entity: string) => ({
@@ -108,9 +110,16 @@ export const associateVariantRateModerationPreWriteHook: HookFunction = async (p
       createdByCompany: context.companyId,
     };
   }
-  // Publication status belongs to the listing owner and does not revise the
-  // approved catalog data. Ownership is checked by the preceding hook, while
-  // the listing lock separately guarantees this is the only mutable field.
+  if ((mode === ExecutionMode.UPDATE || mode === ExecutionMode.DELETE) && id) {
+    const listing = await VariantRateModel.findById(id)
+      .select("createdAt firstLiveAt lastLiveAt lastLiveDate listingCycleStartedAt")
+      .lean();
+    if (listing && evaluateVariantRateListingPolicy(listing).state === "DRAFT") {
+      return payload;
+    }
+  }
+  // Ownership and the cycle policy are enforced by the surrounding hooks.
+  // Moderation permits only the two seller-owned listing fields here.
   if (
     mode === ExecutionMode.UPDATE &&
     Object.keys(payload || {}).length === 1 &&
@@ -118,6 +127,18 @@ export const associateVariantRateModerationPreWriteHook: HookFunction = async (p
   ) {
     const isLive = payload.isLive === true || String(payload.isLive).toLowerCase() === "true";
     return { ...payload, isLive };
+  }
+  if (
+    mode === ExecutionMode.UPDATE &&
+    Object.keys(payload || {}).length === 1 &&
+    Object.prototype.hasOwnProperty.call(payload || {}, "rate")
+  ) {
+    const rate = Number(payload.rate);
+    if (!Number.isFinite(rate) || rate <= 0) {
+      const err: any = new Error("Enter a valid base rate greater than zero.");
+      err.status = 400; err.statusCode = 400; throw err;
+    }
+    return { ...payload, rate };
   }
   const err: any = new Error("Use the catalog proposal workflow to revise an Associate listing.");
   err.status = 403; err.statusCode = 403; throw err;

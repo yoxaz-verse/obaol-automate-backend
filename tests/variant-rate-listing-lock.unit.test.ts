@@ -38,6 +38,16 @@ describe("variant-rate listing policy", () => {
     )).resolves.toEqual({});
   });
 
+  it("protects server-owned lifecycle fields even on drafts", async () => {
+    mockedFindById.mockReturnValue(query({ _id: "rate-1", isLive: false }) as any);
+    await expect(variantRateListingLockPreWriteHook(
+      { firstLiveAt: new Date(), listingCycleStartedAt: new Date() },
+      ExecutionMode.UPDATE,
+      "rate-1",
+      actor("Associate"),
+    )).rejects.toMatchObject({ status: 403 });
+  });
+
   it("allows only rate and status during the first hour", async () => {
     const now = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(now);

@@ -36,6 +36,20 @@ export const variantRateListingLockPreWriteHook: HookFunction = async (
 
   if (mode === ExecutionMode.UPDATE) {
     const keys = Object.keys(payload || {});
+    const protectedFields = new Set([
+      "commission",
+      "createdAt",
+      "firstLiveAt",
+      "isDeleted",
+      "lastLiveAt",
+      "lastLiveDate",
+      "listingCycleStartedAt",
+      "unpublishedAt",
+      "updatedAt",
+    ]);
+    if (keys.some((key) => protectedFields.has(key))) {
+      throw forbidden("Listing lifecycle and commission fields are managed by the system.");
+    }
     if (policy.state === "DRAFT") return payload;
     if (keys.length === 1 && keys[0] === "isLive") return payload;
     if (keys.length === 1 && keys[0] === "rate" && policy.canEditRate) return payload;

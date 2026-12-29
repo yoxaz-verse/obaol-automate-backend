@@ -1,3 +1,4 @@
+import { deliverDevicePush } from "../../services/devicePushService";
 import mongoose, { Schema } from "mongoose";
 import { NotificationEntityType, NotificationType } from "../../constants/notificationTypes";
 
@@ -45,5 +46,19 @@ const NotificationSchema = new Schema<INotification>(
 NotificationSchema.index({ recipientUserId: 1, isRead: 1, createdAt: -1 });
 NotificationSchema.index({ recipientRole: 1, createdAt: -1 });
 NotificationSchema.index({ recipientUserId: 1, recipientRole: 1, type: 1, createdAt: -1 });
+
+const sendPush = (notification: INotification) => {
+  void deliverDevicePush(notification).catch(() => console.warn("Device push dispatch failed"));
+};
+
+NotificationSchema.post("save", function (notification) {
+  if (this.$locals.newNotification) sendPush(notification);
+});
+NotificationSchema.pre("save", function () {
+  this.$locals.newNotification = this.isNew;
+});
+NotificationSchema.post("insertMany", function (notifications: INotification[]) {
+  notifications.forEach(sendPush);
+});
 
 export const NotificationModel = mongoose.model<INotification>("Notification", NotificationSchema);

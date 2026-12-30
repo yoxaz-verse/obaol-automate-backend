@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from "express";
 import { Types } from "mongoose";
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "crypto";
+import { DOCUMENT_TERM_FIELDS, DOCUMENT_TERM_MAX_LENGTH, DocumentTermModel } from "../database/models/documentTerm";
 import { TradeDocumentModel } from "../database/models/tradeDocument";
 import { DocumentSequenceModel } from "../database/models/documentSequence";
 import { InquiryModel } from "../database/models/enquiry";
@@ -235,12 +236,16 @@ const standaloneDocumentData = (type: string, value: any) => {
   return { reference: cleanText(input.reference, 120), authorizedSignatory: cleanText(input.authorizedSignatory, 150) };
 };
 
-const approvedAssociateCompany = async (req: Request, res: Response) => {
+const approvedAssociateCompany = async (req: Request, res: Response, requireEditor = false) => {
   if (!isAssociateRole(normalizeRole(req.user?.role)) || !Types.ObjectId.isValid(String(req.user?.id || ""))) {
     res.status(403).json({ success: false, message: "A verified company account is required." });
     return null;
   }
-  const associate: any = await AssociateModel.findById(req.user?.id).select("associateCompany").lean();
+  const associate: any = await AssociateModel.findById(req.user?.id).select("associateCompany companyRole").lean();
+  if (requireEditor && associate?.companyRole === "VIEWER") {
+    res.status(403).json({ success: false, message: "Reusable terms are available to document editors." });
+    return null;
+  }
   const company: any = associate?.associateCompany
     ? await AssociateCompanyModel.findOne({ _id: associate.associateCompany, registrationStatus: "APPROVED", isDeleted: { $ne: true } }).select("name slug email phone address gstin logo").lean()
     : null;
@@ -263,6 +268,17 @@ const managedDocumentCompany = async (req: Request, res: Response, requestedComp
     .select("name slug email phone address gstin logo registrationStatus")
     .lean();
   if (!company) res.status(404).json({ success: false, message: "Owner company not found." });
+  return company;
+};
+
+const resolveTermsCompany = async (req: Request, res: Response, requestedCompanyId: unknown) => {
+  const company = isAssociateRole(normalizeRole(req.user?.role))
+    ? await approvedAssociateCompany(req, res, true)
+    : await managedDocumentCompany(req, res, requestedCompanyId);
+  if (company && requestedCompanyId != null && String(requestedCompanyId) !== String(company._id)) {
+    res.status(403).json({ success: false, message: "Terms are available only for a company you manage." });
+    return null;
+  }
   return company;
 };
 
@@ -1519,6 +1535,62 @@ export class TradeDocumentController {
         }
       }
       return res.status(200).json({ success: true, data: exposeDocument(updated) });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async listReusableTerms(req: Request, res: Response, next: NextFunction) {
+    try {
+      const company = await resolveTermsCompany(req, res, req.query.companyId);
+      if (!company) return;
+      const field = DOCUMENT_TERM_FIELDS.find(value => value === req.query.field);
+      if (!field) return res.status(400).json({ success: false, message: "Choose a valid term field." });
+
+      const path = `terms.${field}`;
+      const [saved, documents] = await Promise.all([
+        DocumentTermModel.find({ ownerCompanyId: company._id, field }).sort({ createdAt: -1, _id: -1 }).limit(100).select("text -_id").lean(),
+        TradeDocumentModel.find({
+          ownerCompanyId: company._id,
+          isDeleted: { $ne: true },
+          [path]: { $type: "string", $ne: "" },
+        }).sort({ createdAt: -1, _id: -1 }).limit(100).select(`${path} -_id`).lean(),
+      ]);
+      const savedTexts = saved.map(row => row.text);
+      const seen = new Set(savedTexts);
+      const recent: string[] = [];
+      for (const document of documents) {
+        const value = document.terms?.[field];
+        const text = typeof value === "string" ? value.trim() : "";
+        if (!text || seen.has(text)) continue;
+        recent.push(text);
+        seen.add(text);
+        if (recent.length === 10) break;
+      }
+      res.set("Cache-Control", "private, no-store");
+      return res.json({ success: true, data: { saved: savedTexts, recent } });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async saveReusableTerm(req: Request, res: Response, next: NextFunction) {
+    try {
+      const company = await resolveTermsCompany(req, res, req.body?.companyId);
+      if (!company) return;
+      const field = DOCUMENT_TERM_FIELDS.find(value => value === req.body?.field);
+      const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+      if (!field || !text || text.length > DOCUMENT_TERM_MAX_LENGTH) {
+        return res.status(400).json({ success: false, message: `Enter a valid term of up to ${DOCUMENT_TERM_MAX_LENGTH} characters.` });
+      }
+
+      const identity = { ownerCompanyId: company._id, field, textDigest: createHash("sha256").update(text).digest("hex") };
+      try {
+        await DocumentTermModel.updateOne(identity, { $setOnInsert: { ...identity, text } }, { upsert: true, runValidators: true });
+      } catch (error) {
+        if ((error as { code?: number }).code !== 11000) throw error;
+      }
+      return res.json({ success: true, data: { text } });
     } catch (error) {
       next(error);
     }

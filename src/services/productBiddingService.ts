@@ -41,7 +41,7 @@ export const synchronizeProductBiddingLifecycle = async (eventOrId: any, now = n
 };
 
 export const synchronizeAllProductBiddingLifecycles = async (now = new Date()) => {
-  const opening: any[] = await ProductBiddingEventModel.find({ status: "SCHEDULED", opensAt: { $lte: now }, closesAt: { $gt: now }, openedNotifiedAt: null }).lean();
+  const opening: any[] = await ProductBiddingEventModel.find({ status: { $in: ["SCHEDULED", "OPEN"] }, opensAt: { $lte: now }, closesAt: { $gt: now }, openedNotifiedAt: null }).lean();
   for (const event of opening) {
     const claimed = await ProductBiddingEventModel.findOneAndUpdate({ _id: event._id, openedNotifiedAt: null }, { $set: { openedNotifiedAt: now } });
     if (!claimed) continue;
@@ -56,7 +56,7 @@ export const synchronizeAllProductBiddingLifecycles = async (now = new Date()) =
     if (!claimed) continue;
     const sellers = await ProductBidOfferModel.find({ event: event._id, status: "SUBMITTED" }).distinct("seller");
     await Promise.all([
-      notify([event.buyer], event, "PRODUCT_BIDDING_CLOSING_SOON", "Bidding closes soon", `${event.title} closes within one hour.`, "/dashboard/bidding/my"),
+      notify([event.buyer], event, "PRODUCT_BIDDING_CLOSING_SOON", "Bidding closes soon", `${event.title} closes within one hour.`, `/dashboard/requirements/purchases?eventId=${event._id}`),
       notify(sellers, event, "PRODUCT_BIDDING_CLOSING_SOON", "Bidding closes soon", `${event.title} closes within one hour.`),
     ]);
   }
@@ -69,7 +69,7 @@ export const synchronizeAllProductBiddingLifecycles = async (now = new Date()) =
     if (!claimed) continue;
     const sellers = await ProductBidOfferModel.find({ event: event._id }).distinct("seller");
     await Promise.all([
-      notify([event.buyer], event, "PRODUCT_BIDDING_CLOSED", "Bidding closed", `${event.title} is now closed.`, "/dashboard/bidding/my"),
+      notify([event.buyer], event, "PRODUCT_BIDDING_CLOSED", "Bidding closed", `${event.title} is now closed.`, `/dashboard/requirements/purchases?eventId=${event._id}`),
       notify(sellers, event, "PRODUCT_BIDDING_CLOSED", "Bidding closed", `${event.title} is now closed.`),
     ]);
   }

@@ -6,6 +6,7 @@ const ProductBiddingEventSchema = new Schema<IProductBiddingEvent>({
   buyerCompany: { type: Schema.Types.ObjectId, ref: "AssociateCompany", required: true, index: true },
   createdBy: { type: Schema.Types.ObjectId, default: null, index: true },
   createdByRole: { type: String, trim: true, lowercase: true, default: "associate" },
+  requestKey: { type: String },
   title: { type: String, required: true, trim: true, maxlength: 160 },
   product: { type: Schema.Types.ObjectId, ref: "Product", required: true, index: true },
   productVariant: { type: Schema.Types.ObjectId, ref: "ProductVariant", default: null, index: true },
@@ -28,6 +29,7 @@ const ProductBiddingEventSchema = new Schema<IProductBiddingEvent>({
   closedNotifiedAt: { type: Date, default: null },
 }, { timestamps: true });
 
+ProductBiddingEventSchema.index({ buyerCompany: 1, createdBy: 1, requestKey: 1 }, { unique: true, partialFilterExpression: { requestKey: { $type: "string" } } });
 ProductBiddingEventSchema.index({ buyerCompany: 1, status: 1, createdAt: -1 });
 ProductBiddingEventSchema.index({ product: 1, productVariant: 1, status: 1, opensAt: 1, closesAt: 1 });
 

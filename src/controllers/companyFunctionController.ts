@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import mongoose from "mongoose";
+import { PAUSED_COMPANY_FUNCTION_SLUGS, RETIRED_COMPANY_FUNCTION_SLUGS, UNAVAILABLE_COMPANY_FUNCTION_SLUGS } from "../utils/companyCapabilities";
 import { CompanyFunctionModel } from "../database/models/companyFunction";
 import { CompanySubFunctionModel } from "../database/models/companySubFunction";
 import { CompanyFunctionMappingModel } from "../database/models/companyFunctionMapping";
@@ -26,7 +27,8 @@ export class CompanyFunctionController {
       const limit = Math.min(1000, Math.max(1, Number(req.query.limit || 1000)));
       const activeOnly = parseBoolean(req.query.activeOnly, true);
       const search = String(req.query.search || "").trim();
-      const q: any = {};
+      const admin = String(req.user?.role || "").toLowerCase() === "admin";
+      const q: any = { slug: { $nin: admin ? RETIRED_COMPANY_FUNCTION_SLUGS : UNAVAILABLE_COMPANY_FUNCTION_SLUGS } };
       if (activeOnly) q.isActive = true;
       if (search) q.name = { $regex: search, $options: "i" };
       const [total, rows] = await Promise.all([
@@ -42,7 +44,10 @@ export class CompanyFunctionController {
       return res.json({
         success: true,
         data: {
-          data: rows,
+          data: rows.map((row) => ({
+            ...row,
+            ...(PAUSED_COMPANY_FUNCTION_SLUGS.includes(row.slug) ? { availability: "Unavailable" } : {}),
+          })),
           page,
           limit,
           total,
@@ -64,7 +69,9 @@ export class CompanyFunctionController {
 
       const q: any = {};
       if (activeOnly) q.isActive = true;
-      if (functionId && mongoose.Types.ObjectId.isValid(functionId)) q.functionId = functionId;
+      const unavailable = await CompanyFunctionModel.find({ slug: { $in: UNAVAILABLE_COMPANY_FUNCTION_SLUGS } }).distinct("_id");
+      q.functionId = { $nin: unavailable };
+      if (functionId && mongoose.Types.ObjectId.isValid(functionId)) q.functionId.$eq = functionId;
       if (search) q.name = { $regex: search, $options: "i" };
 
       const [total, rows] = await Promise.all([
@@ -244,6 +251,16 @@ export class CompanyFunctionController {
         }
       }
 
+      const fnIds = Array.from(new Set(rows.map((row) => row.functionId)));
+      const fnRows = await CompanyFunctionModel.find({
+        _id: { $in: fnIds },
+        isActive: true,
+        slug: { $nin: UNAVAILABLE_COMPANY_FUNCTION_SLUGS },
+      }).select("slug").lean();
+      if (fnRows.length !== fnIds.length) {
+        return res.status(400).json({ success: false, message: "One or more selected categories are unavailable." });
+      }
+
       await CompanyFunctionMappingModel.deleteMany({ companyId });
       await CompanyFunctionMappingModel.insertMany(
         rows.map((row) => ({
@@ -255,8 +272,6 @@ export class CompanyFunctionController {
       );
 
       // Keep backward-compatible capability flagging using parent function slugs.
-      const fnIds = Array.from(new Set(rows.map((x) => x.functionId))).map((id) => new mongoose.Types.ObjectId(id));
-      const fnRows = await CompanyFunctionModel.find({ _id: { $in: fnIds } }).select("slug").lean();
       const capabilitySlugs = Array.from(new Set(fnRows.map((x: any) => String(x.slug || "").toUpperCase()).filter(Boolean)));
       await AssociateCompanyModel.findByIdAndUpdate(companyId, { $set: { providedCapabilities: capabilitySlugs } });
 

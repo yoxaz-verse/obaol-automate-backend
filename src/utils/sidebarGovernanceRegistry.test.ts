@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ASSOCIATE_SIDEBAR_ROUTES, COMMON_ASSOCIATE_SIDEBAR_ROUTES, SIDEBAR_ROUTE_PATHS, canonicalizeGovernanceMappings, canonicalizeSidebarRoutePath, createBaselineSidebarMappings, deriveSidebarRouteAudience, deriveSidebarSectionOrder } from "./sidebarGovernanceRegistry";
+import { ASSOCIATE_SIDEBAR_ROUTES, COMMON_ASSOCIATE_SIDEBAR_ROUTES, SIDEBAR_ROUTE_PATHS, canonicalizeGovernanceMappings, canonicalizeSidebarRoutePath, createBaselineSidebarMappings, deriveSidebarRouteAudience, deriveSidebarSectionOrder, resolvePublishedCapabilityMappings } from "./sidebarGovernanceRegistry";
 
 describe("sidebar governance registry", () => {
   it("registers the complete inland transportation workspace as providing-only defaults", () => {
@@ -106,4 +106,18 @@ describe("sidebar governance registry", () => {
     ]);
     expect(order.IMPORTANT.slice(0, 2)).toEqual(["/dashboard/sample-requests", "/dashboard/orders"]);
   });
+});
+
+it("moves published export access to Buyer and filters paused capabilities and partner routes", () => {
+  const mappings = resolvePublishedCapabilityMappings([
+    { functionSlug: "exporting-from-india", routePath: "/dashboard/product", placement: "BOTH", status: "LIVE", order: 0 },
+    { functionSlug: "buyer", routePath: "/dashboard/product", placement: "BOTH", status: "HIDDEN", order: 0 },
+    { functionSlug: "buyer", routePath: "/dashboard/financial-partners", placement: "BOTH", status: "LIVE", order: 1 },
+    { functionSlug: "finance-risk", routePath: "/dashboard/orders", placement: "BOTH", status: "LIVE", order: 2 },
+    { functionSlug: "importing-to-india", routePath: "/dashboard/imports", placement: "BOTH", status: "LIVE", order: 3 },
+  ]);
+  expect(mappings.map(({ functionSlug, routePath, status }) => [functionSlug, routePath, status])).toEqual([
+    ["buyer", "/dashboard/product", "LIVE"],
+    ["importing-to-india", "/dashboard/imports", "LIVE"],
+  ]);
 });

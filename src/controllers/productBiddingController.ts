@@ -96,12 +96,48 @@ export class ProductBiddingController {
       return fail(res, 403, "Associates cannot create purchase requests for another company or contact.");
     }
     const input = payloadFrom(req.body);
-    if (!input.title || !isId(input.product) || !isId(input.productVariant) || !(Number(input.quantity) > 0) || !["KG", "MT", "Quintal"].includes(String(input.unit))) return fail(res, 400, "Title, product, variant, quantity, and unit are required.");
+    if (!input.title || !isId(input.product) || !isId(input.productVariant) || (!Number.isFinite(Number(input.quantity)) || Number(input.quantity) <= 0) || !["KG", "MT", "Quintal"].includes(String(input.unit))) return fail(res, 400, "Title, product, variant, quantity, and unit are required.");
     const disclosureViolation = disclosureError(input);
     if (disclosureViolation) return fail(res, 400, disclosureViolation);
     const variant = await ProductVariantModel.exists({ _id: input.productVariant, product: input.product, isDeleted: { $ne: true }, approvalStatus: { $in: ["APPROVED", null] } });
     if (!variant) return fail(res, 400, "Select an approved variant belonging to the selected product.");
-    const event = await ProductBiddingEventModel.create({ ...input, buyer: buyerId, buyerCompany: buyerCompanyId, createdBy: req.user?.id || null, createdByRole: role, status: "DRAFT" });
+    const ownership = { buyer: buyerId, buyerCompany: buyerCompanyId, createdBy: req.user?.id || null, createdByRole: role };
+    const schedule = req.body?.schedule;
+    if (schedule !== undefined) {
+      const key = String(req.body?.requestKey || "");
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(key) || !["now", "scheduled"].includes(schedule?.mode)) {
+        return fail(res, 400, "An opening mode and valid request key are required.");
+      }
+      const filter = { buyerCompany: buyerCompanyId, createdBy: ownership.createdBy, requestKey: key };
+      const existing = await ProductBiddingEventModel.findOne(filter);
+      if (existing) return res.json({ success: true, data: baseEvent(existing) });
+      const now = new Date();
+      const opensAt = schedule.mode === "now" ? now : new Date(schedule.opensAt);
+      if (schedule.mode === "scheduled" && (!schedule.opensAt || opensAt <= now)) {
+        return fail(res, 400, "Choose an opening time in the future.");
+      }
+      const scheduleError = validateProductBiddingSchedule(opensAt, schedule.closesAt, input.deliveryDate);
+      if (scheduleError) return fail(res, 400, scheduleError);
+      const purchase = {
+        ...input,
+        ...ownership,
+        createdAt: now,
+        updatedAt: now,
+        opensAt,
+        closesAt: new Date(schedule.closesAt),
+        status: schedule.mode === "now" ? "OPEN" : "SCHEDULED",
+      };
+      const event = await ProductBiddingEventModel.findOneAndUpdate(filter, {
+        $setOnInsert: purchase,
+      }, { upsert: true, new: true, runValidators: true, timestamps: false }).catch(async (error) => {
+        if (error?.code !== 11000) throw error;
+        const concurrent = await ProductBiddingEventModel.findOne(filter);
+        if (!concurrent) throw error;
+        return concurrent;
+      });
+      return res.status(201).json({ success: true, data: baseEvent(event) });
+    }
+    const event = await ProductBiddingEventModel.create({ ...input, ...ownership, status: "DRAFT" });
     return res.status(201).json({ success: true, data: baseEvent(event) });
   }
 
@@ -180,6 +216,9 @@ export class ProductBiddingController {
     const who = await actor(req);
     if (!who && !elevated(req)) return fail(res, 403, "Forbidden.");
     const mode = String(req.query.mode || "buyer");
+    if (!["buyer", "seller"].includes(mode)) return fail(res, 400, "Invalid bidding mode.");
+    const eventId = String(req.query.eventId || "");
+    if (eventId && !isId(eventId)) return fail(res, 400, "Invalid purchase request ID.");
     const sellerView = String(req.query.view || "available").toLowerCase();
     if (mode === "seller" && !["available", "participating", "history"].includes(sellerView)) return fail(res, 400, "Seller view must be available, participating, or history.");
     let sellerCompanyId = who?.companyId || "";
@@ -189,7 +228,7 @@ export class ProductBiddingController {
       const previewCompany = await AssociateCompanyModel.exists({ _id: sellerCompanyId, isDeleted: { $ne: true } });
       if (!previewCompany) return fail(res, 404, "Seller company not found.");
     }
-    const filter: any = {};
+    const filter: any = eventId ? { _id: eventId } : {};
     if (req.query.status) filter.status = String(req.query.status).toUpperCase();
     if (mode === "seller") {
       filter.status = filter.status || { $in: ["OPEN", "CLOSED", "AWARDED", "CANCELLED"] };
@@ -198,7 +237,8 @@ export class ProductBiddingController {
       const scoped = await AssociateCompanyModel.find({ assignedOperator: req.user?.id }).distinct("_id");
       filter.buyerCompany = { $in: scoped };
     } else if (!elevated(req)) {
-      if (mode === "buyer") filter.buyerCompany = who!.companyId;
+      if (!who?.companyId) return fail(res, 403, "A buyer company is required.");
+      filter.buyerCompany = who.companyId;
     }
     let events: any[] = await ProductBiddingEventModel.find(filter).populate("product", "name").populate("productVariant", "name").populate("buyer", "name email").populate("buyerCompany", "name").sort({ createdAt: -1 }).limit(200).lean();
     const ids = events.map((event) => event._id);
@@ -219,8 +259,13 @@ export class ProductBiddingController {
       const rows = byEvent.get(idOf(event)) || [];
       const base: any = baseEvent(event, rows.filter((row) => row.status !== "WITHDRAWN").length, roleOf(req) === "admin");
       const owns = idOf(event.buyerCompany) === who?.companyId;
-      if (mode !== "buyer" && sellerCompanyId) base.ownOffer = rows.find((row) => idOf(row.sellerCompany) === sellerCompanyId) || null;
-      if ((owns || elevated(req)) && ["CLOSED", "AWARDED"].includes(event.status)) base.offers = rows;
+      if (mode === "seller") {
+        delete base.buyerNotes;
+        delete base.draftEnquiry;
+        delete base.winningOffer;
+      }
+      if (mode === "seller" && sellerCompanyId) base.ownOffer = rows.find((row) => idOf(row.sellerCompany) === sellerCompanyId) || null;
+      if (mode === "buyer" && (owns || elevated(req)) && ["CLOSED", "AWARDED"].includes(event.status)) base.offers = rows;
       return base;
     });
     const matchingVariantIds = new Set(events.map((event) => idOf(event.productVariant)).filter(Boolean));
@@ -265,7 +310,7 @@ export class ProductBiddingController {
       existing.revisions.push({ unitPrice: existing.unitPrice, listing: existing.listing, offeredQuantity: existing.offeredQuantity, unit: existing.unit, validUntil: existing.validUntil, note: existing.note, revisedAt: new Date(), revisedBy: who.id });
       Object.assign(existing, next); offer = await existing.save();
     } else offer = await ProductBidOfferModel.create({ ...next, event: event._id, seller: who.id, sellerCompany: who.companyId });
-    await notifyAssociates([event.buyer], event, existing ? "PRODUCT_BID_UPDATED" : "PRODUCT_BID_SUBMITTED", existing ? "Sealed offer updated" : "Sealed offer received", `A confidential offer was ${existing ? "updated" : "submitted"} for ${event.title}.`, who.id, "/dashboard/bidding/my");
+    await notifyAssociates([event.buyer], event, existing ? "PRODUCT_BID_UPDATED" : "PRODUCT_BID_SUBMITTED", existing ? "Sealed offer updated" : "Sealed offer received", `A confidential offer was ${existing ? "updated" : "submitted"} for ${event.title}.`, who.id, `/dashboard/requirements/purchases?eventId=${idOf(event)}`);
     return res.status(existing ? 200 : 201).json({ success: true, data: offer });
   }
 
@@ -291,9 +336,17 @@ export class ProductBiddingController {
     if (event.status !== "CLOSED") return fail(res, 409, "The event must be closed before awarding a winner.");
     const offer: any = await ProductBidOfferModel.findOne({ _id: req.body?.offerId, event: event._id, status: "SUBMITTED" }).populate("listing");
     if (!offer) return fail(res, 400, "Select a valid submitted offer.");
+    let awarded = false;
     const session = await mongoose.startSession();
     try {
       await session.withTransaction(async () => {
+        awarded = false;
+        const claimed = await ProductBiddingEventModel.updateOne(
+          { _id: event._id, status: "CLOSED" },
+          { $set: { status: "AWARDED", winningOffer: offer._id } },
+          { session },
+        );
+        if (!claimed.modifiedCount) return;
         const enquiry: any = await InquiryModel.create([{
           productId: event.product, sourceProductVariantId: event.productVariant || offer.listing?.productVariant,
           quantity: event.quantity, specifications: event.specifications, variantRateId: offer.listing,
@@ -301,14 +354,19 @@ export class ProductBiddingController {
           biddingEventId: event._id, biddingOfferId: offer._id, biddingUnitPrice: offer.unitPrice,
         }], { session });
         await ProductBidOfferModel.updateMany({ event: event._id }, [{ $set: { status: { $cond: [{ $eq: ["$_id", offer._id] }, "AWARDED", { $cond: [{ $eq: ["$status", "WITHDRAWN"] }, "WITHDRAWN", "NOT_SELECTED"] }] } } }], { session });
-        event.status = "AWARDED"; event.winningOffer = offer._id; event.draftEnquiry = enquiry[0]._id;
-        await event.save({ session });
+        await ProductBiddingEventModel.updateOne({ _id: event._id }, { $set: { draftEnquiry: enquiry[0]._id } }, { session });
+        awarded = true;
       });
     } finally { await session.endSession(); }
+    const result = await ProductBiddingEventModel.findById(event._id);
+    if (!awarded) {
+      if (result?.status === "AWARDED") return res.json({ success: true, data: baseEvent(result) });
+      return fail(res, 409, "The event is no longer available for award.");
+    }
     const allOffers: any[] = await ProductBidOfferModel.find({ event: event._id }).select("seller status").lean();
     await notifyAssociates(allOffers.map((row) => row.seller), event, "PRODUCT_BIDDING_AWARDED", "Bidding result available", `${event.title} has been awarded.`, who?.id);
-    await notifyAssociates([event.buyer], event, "PRODUCT_BIDDING_ENQUIRY_READY", "Draft enquiry ready", `Review and confirm the draft enquiry for ${event.title}.`, undefined, "/dashboard/bidding/my");
-    return res.json({ success: true, data: baseEvent(event) });
+    await notifyAssociates([event.buyer], event, "PRODUCT_BIDDING_ENQUIRY_READY", "Draft enquiry ready", `Review and confirm the draft enquiry for ${event.title}.`, undefined, `/dashboard/requirements/purchases?eventId=${idOf(event)}`);
+    return res.json({ success: true, data: baseEvent(result) });
   }
 
   async confirmEnquiry(req: Request, res: Response) {

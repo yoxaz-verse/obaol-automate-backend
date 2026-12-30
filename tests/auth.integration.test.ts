@@ -10,7 +10,7 @@ import { AuthPasskeyModel } from "../src/database/models/authPasskey";
 import { AuthSessionModel } from "../src/database/models/authSession";
 import { AssociateModel } from "../src/database/models/associate";
 import { seedCompanyFunctions } from "../src/seeds/companyFunctions.seed";
-import { CANONICAL_COMPANY_FUNCTION_SLUGS, COMPANY_FUNCTION_TAXONOMY_VERSION } from "../src/utils/companyCapabilities";
+import { SELECTABLE_COMPANY_FUNCTION_SLUGS, COMPANY_FUNCTION_TAXONOMY_VERSION } from "../src/utils/companyCapabilities";
 
 const webAuthnMocks = vi.hoisted(() => ({
   generateRegistrationOptions: vi.fn(),
@@ -169,13 +169,28 @@ describe("Auth API", () => {
     await seedCompanyFunctions();
     const res = await api.get("/api/v1/web/auth/register/options");
     expect(res.status).toBe(200);
-    expect(res.body?.data?.companyFunctions?.map((row: any) => row.slug)).toEqual(CANONICAL_COMPANY_FUNCTION_SLUGS);
+    expect(res.body?.data?.companyFunctions?.map((row: any) => row.slug)).toEqual(SELECTABLE_COMPANY_FUNCTION_SLUGS);
     expect(res.body?.meta?.companyFunctionTaxonomy).toEqual({
       version: COMPANY_FUNCTION_TAXONOMY_VERSION,
-      expectedCount: 11,
-      returnedCount: 11,
+      expectedCount: SELECTABLE_COMPANY_FUNCTION_SLUGS.length,
+      returnedCount: SELECTABLE_COMPANY_FUNCTION_SLUGS.length,
     });
   });
+
+  it.each(["financial-partners", "insurance-partners"])(
+    "pauses %s for associates and allows admins to read records only",
+    async (service) => {
+      const [associate, admin] = await Promise.all([createAssociate(), createAdmin()]);
+      const associateToken = generateJWTToken({ _id: associate._id, email: associate.email, role: "Associate" } as any, "2h");
+      const adminToken = generateJWTToken({ _id: admin._id, email: admin.email, role: "Admin" } as any, "2h");
+      const base = `/api/v1/web/${service}`;
+      expect((await api.get(`${base}/directory`).set("Authorization", `Bearer ${associateToken}`)).status).toBe(403);
+      expect((await api.get(`${base}/approvals`).set("Authorization", `Bearer ${adminToken}`)).status).toBe(200);
+      const update = await api.put(`${base}/portfolio`).set("Authorization", `Bearer ${adminToken}`).send({});
+      expect(update.status).toBe(403);
+      expect(update.body.message).toBe("This partner service is unavailable.");
+    }
+  );
 
   it("rejects missing email/password", async () => {
     const res = await api.post("/api/v1/web/login").send({});

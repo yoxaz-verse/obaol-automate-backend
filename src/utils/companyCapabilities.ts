@@ -71,7 +71,16 @@ export const CANONICAL_COMPANY_FUNCTION_SLUGS = [
   "inland-logistics",
 ] as const;
 
-export const COMPANY_FUNCTION_TAXONOMY_VERSION = 4;
+export const PAUSED_COMPANY_FUNCTION_SLUGS = ["finance-risk", "insurance-risk"];
+export const RETIRED_COMPANY_FUNCTION_SLUGS = ["exporting-from-india"];
+export const UNAVAILABLE_COMPANY_FUNCTION_SLUGS = [
+  ...PAUSED_COMPANY_FUNCTION_SLUGS,
+  ...RETIRED_COMPANY_FUNCTION_SLUGS,
+];
+export const SELECTABLE_COMPANY_FUNCTION_SLUGS = CANONICAL_COMPANY_FUNCTION_SLUGS.filter(
+  (slug) => !UNAVAILABLE_COMPANY_FUNCTION_SLUGS.includes(slug)
+);
+export const COMPANY_FUNCTION_TAXONOMY_VERSION = 5;
 
 const TAXONOMY_SLUG_ALIASES: Record<string, string> = {
   buy: "buyer",
@@ -138,6 +147,12 @@ export const normalizeCompanyFunctionSlugs = (
   if (!Array.isArray(values)) return [];
   return Array.from(new Set(values.map((value) => normalizeCompanyFunctionSlug(value, perspective)).filter(Boolean)));
 };
+
+export const normalizeSelectableCompanyFunctionSlugs = (
+  values: unknown,
+  perspective: CompanyFunctionPerspective = "provided"
+): string[] => normalizeCompanyFunctionSlugs(values, perspective)
+  .filter((slug) => !UNAVAILABLE_COMPANY_FUNCTION_SLUGS.includes(slug));
 
 export const normalizeCapability = (value: unknown): string => {
   const token = normalizeToken(value);

@@ -1,8 +1,13 @@
 import { Router } from "express";
+import { authorizeRoles } from "../../middlewares/authorizeRoles";
 import authenticateToken from "../../middlewares/auth";
 import { financialPartnerController as c } from "../../controllers/financialPartnerController";
 import { asyncHandler } from "../../core/http/asyncHandler";
-const router = Router(); router.use(authenticateToken);
+const router = Router(); router.use(authenticateToken, authorizeRoles("Admin"));
+router.use((req, res, next) => {
+  if (req.method === "GET" || req.method === "HEAD") return next();
+  return res.status(403).json({ success: false, message: "This partner service is unavailable." });
+});
 router.get("/portfolio", c.getPortfolio.bind(c));
 router.put("/portfolio", c.savePortfolio.bind(c));
 router.post("/portfolio/submit", c.submitPortfolio.bind(c));

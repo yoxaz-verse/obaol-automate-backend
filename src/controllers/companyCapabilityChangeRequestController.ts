@@ -7,7 +7,7 @@ import { CompanyFunctionModel } from "../database/models/companyFunction";
 import { CompanyInterestProfileModel } from "../database/models/companyInterestProfile";
 import { AdminModel } from "../database/models/admin";
 import { NotificationModel } from "../database/models/notification";
-import { CANONICAL_COMPANY_FUNCTION_SLUGS } from "../utils/companyCapabilities";
+import { SELECTABLE_COMPANY_FUNCTION_SLUGS } from "../utils/companyCapabilities";
 
 const objectIds = (value: unknown) => Array.from(new Set((Array.isArray(value) ? value : []).map(String).filter(Boolean)));
 const role = (req: Request) => String(req.user?.role || "").toLowerCase();
@@ -82,7 +82,7 @@ export class CompanyCapabilityChangeRequestController {
       validateSelection(soughtIds, soughtPriorities, "sought");
 
       const allIds = Array.from(new Set([...providedIds, ...soughtIds]));
-      const functions = await CompanyFunctionModel.find({ _id: { $in: allIds }, isActive: true, slug: { $in: CANONICAL_COMPANY_FUNCTION_SLUGS } })
+      const functions = await CompanyFunctionModel.find({ _id: { $in: allIds }, isActive: true, slug: { $in: SELECTABLE_COMPANY_FUNCTION_SLUGS } })
         .select("_id availableIn")
         .lean();
       if (functions.length !== allIds.length) return res.status(400).json({ success: false, message: "One or more company categories are unavailable." });
@@ -195,7 +195,7 @@ export class CompanyCapabilityChangeRequestController {
         if (!request) throw Object.assign(new Error("Pending capability request not found."), { status: 404 });
         if (action === "APPROVE") {
           const ids = Array.from(new Set([...(request as any).requestedProvidedFunctionIds, ...(request as any).requestedSoughtFunctionIds].map(String)));
-          const functions = await CompanyFunctionModel.find({ _id: { $in: ids }, isActive: true, slug: { $in: CANONICAL_COMPANY_FUNCTION_SLUGS } }).select("_id slug availableIn").session(session).lean();
+          const functions = await CompanyFunctionModel.find({ _id: { $in: ids }, isActive: true, slug: { $in: SELECTABLE_COMPANY_FUNCTION_SLUGS } }).select("_id slug availableIn").session(session).lean();
           if (functions.length !== ids.length) throw Object.assign(new Error("One or more requested categories are no longer available."), { status: 400 });
           const providedIds = new Set((request as any).requestedProvidedFunctionIds.map(String));
           const soughtIds = new Set((request as any).requestedSoughtFunctionIds.map(String));

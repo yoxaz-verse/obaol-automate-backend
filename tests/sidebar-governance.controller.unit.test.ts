@@ -124,7 +124,7 @@ describe("sidebar governance canonical functions", () => {
     await sidebarGovernanceController.getPublished({ user: { role: "admin" } } as any, result.res);
     const after: any = await SidebarGovernanceModel.findOne({ key: "associate-sidebar" }).lean();
     expect(result.state.status).toBe(200);
-    expect(after.matrixMigrationVersion).toBe(10);
+    expect(after.matrixMigrationVersion).toBe(11);
     expect(after.draft.revision).toBe(5);
     expect(after.published.revision).toBe(4);
     expect(after.draft.resolutionVersion).toBe(3);
@@ -187,6 +187,7 @@ describe("sidebar governance canonical functions", () => {
 
   it("normalizes buyer and seller bidding destinations in both snapshots once", async () => {
     const legacyMappings = createBaselineSidebarMappings(["buyer", "seller"]).map((row) => row.routePath === "/dashboard/bidding" ? { ...row, placement: "BOTH" as const, status: "LIVE" as const } : row);
+    legacyMappings.push({ functionSlug: "buyer", routePath: "/dashboard/bidding/my", placement: "SEEKING", status: "LIVE", order: 1 });
     const sectionOrder = createDefaultSidebarSectionOrder();
     const fallbackStatusByRoute = Object.fromEntries(ASSOCIATE_SIDEBAR_ROUTES.map(([, path]) => [path, "HIDDEN"]));
     await SidebarGovernanceModel.create({ key: "associate-sidebar", matrixMigrationVersion: 2, draft: { revision: 4, resolutionVersion: 2, sectionOrder, fallbackStatusByRoute, mappings: legacyMappings }, published: { revision: 3, resolutionVersion: 2, sectionOrder, fallbackStatusByRoute, mappings: legacyMappings } });
@@ -194,14 +195,15 @@ describe("sidebar governance canonical functions", () => {
     const first = response();
     await sidebarGovernanceController.getAdmin({} as any, first.res);
     const stored: any = await SidebarGovernanceModel.findOne({ key: "associate-sidebar" }).lean();
-    expect(stored.matrixMigrationVersion).toBe(10);
+    expect(stored.matrixMigrationVersion).toBe(11);
     expect(stored.draft.revision).toBe(5);
     expect(stored.draft.mappings).toContainEqual(expect.objectContaining({ functionSlug: "seller", routePath: "/dashboard/bidding", placement: "PROVIDING", status: "LIVE" }));
     expect(stored.draft.mappings).toContainEqual(expect.objectContaining({ functionSlug: "buyer", routePath: "/dashboard/bidding", placement: "UNASSIGNED", status: "HIDDEN" }));
     expect(stored.published.revision).toBe(4);
     expect(stored.published.resolutionVersion).toBe(3);
     expect(stored.published.mappings).toContainEqual(expect.objectContaining({ functionSlug: "buyer", routePath: "/dashboard/bidding", placement: "UNASSIGNED", status: "HIDDEN" }));
-    expect(stored.published.mappings).toContainEqual(expect.objectContaining({ functionSlug: "buyer", routePath: "/dashboard/bidding/my", placement: "SEEKING", status: "LIVE" }));
+    expect(stored.published.mappings).not.toContainEqual(expect.objectContaining({ routePath: "/dashboard/bidding/my" }));
+    expect(stored.published.mappings).toContainEqual(expect.objectContaining({ functionSlug: "buyer", routePath: "/dashboard/requirements", status: "LIVE" }));
 
     const second = response();
     await sidebarGovernanceController.getAdmin({} as any, second.res);
@@ -213,10 +215,10 @@ describe("sidebar governance canonical functions", () => {
 describe("bidding governance migration", () => {
   it("places buyer and seller bidding routes in separate perspectives", () => {
     const mappings = createBaselineSidebarMappings(["buyer", "seller"]);
-    expect(mappings).toContainEqual(expect.objectContaining({ functionSlug: "buyer", routePath: "/dashboard/bidding/my", placement: "SEEKING", status: "LIVE" }));
+    expect(mappings).toContainEqual(expect.objectContaining({ functionSlug: "buyer", routePath: "/dashboard/requirements", status: "LIVE" }));
     expect(mappings).toContainEqual(expect.objectContaining({ functionSlug: "seller", routePath: "/dashboard/bidding", placement: "PROVIDING", status: "LIVE" }));
     expect(mappings).toContainEqual(expect.objectContaining({ functionSlug: "buyer", routePath: "/dashboard/bidding", status: "HIDDEN" }));
-    expect(mappings).toContainEqual(expect.objectContaining({ functionSlug: "seller", routePath: "/dashboard/bidding/my", status: "HIDDEN" }));
+    expect(mappings).not.toContainEqual(expect.objectContaining({ routePath: "/dashboard/bidding/my" }));
   });
 
   it("moves the buyer setting to My Purchase Requests and preserves the seller setting", () => {

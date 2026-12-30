@@ -1,4 +1,4 @@
-import { canonicalizeCompanyFunctionTaxonomySlug } from "./companyCapabilities";
+import { canonicalizeCompanyFunctionTaxonomySlug, UNAVAILABLE_COMPANY_FUNCTION_SLUGS } from "./companyCapabilities";
 
 export const SIDEBAR_PLACEMENTS = ["SEEKING", "PROVIDING", "BOTH", "OTHER_SERVICES", "UNASSIGNED"] as const;
 export const SIDEBAR_STATUSES = ["LIVE", "COMING_SOON", "HIDDEN"] as const;
@@ -46,7 +46,6 @@ const associatePage = (pageId: string, path: string, label: string, section: Ass
 /** Canonical source for every configurable associate sidebar destination. */
 export const ASSOCIATE_NAVIGATION_REGISTRY: AssociateNavigationPage[] = [
   associatePage("bidding", "/dashboard/bidding", "Purchase Opportunities", "TRADE", 0),
-  associatePage("my-buying-requests", "/dashboard/bidding/my", "My Purchase Requests", "TRADE", 1),
   associatePage("trade-listings", "/dashboard/marketplace", "Browse Listings", "TRADE", 2),
   associatePage("my-trade-listings", "/dashboard/product", "My Listings", "TRADE", 3),
   associatePage("commodity-directory", "/dashboard/catalog", "Commodity Catalog", "TRADE", 4),
@@ -159,7 +158,7 @@ export const canonicalizeGovernanceMappings = <T extends GovernanceMapping>(mapp
       status: String(input.status || "HIDDEN").toUpperCase(),
       order: Number(input.order || 0),
     };
-    if (COMMON_ASSOCIATE_ROUTE_PATHS.has(row.routePath as any)) continue;
+    if (row.routePath === "/dashboard/bidding/my" || COMMON_ASSOCIATE_ROUTE_PATHS.has(row.routePath as any)) continue;
     const key = `${row.functionSlug}:${row.routePath}`;
     const current = merged.get(key);
     if (!current) {
@@ -171,6 +170,19 @@ export const canonicalizeGovernanceMappings = <T extends GovernanceMapping>(mapp
     current.order = Math.min(current.order, row.order);
   }
   return Array.from(merged.values()).sort((a, b) => a.functionSlug.localeCompare(b.functionSlug) || a.order - b.order || a.routePath.localeCompare(b.routePath));
+};
+
+export const resolvePublishedCapabilityMappings = (mappings: GovernanceMapping[], admin = false) => {
+  const activeMappings = canonicalizeGovernanceMappings(mappings).flatMap((row) => {
+    if (!admin && /^\/dashboard\/(financial|insurance)-partners(?:\/|$)/.test(row.routePath)) return [];
+    if (row.functionSlug === "exporting-from-india") {
+      return row.status === "HIDDEN" || row.placement === "UNASSIGNED"
+        ? []
+        : [{ ...row, functionSlug: "buyer" }];
+    }
+    return UNAVAILABLE_COMPANY_FUNCTION_SLUGS.includes(row.functionSlug) ? [] : [row];
+  });
+  return canonicalizeGovernanceMappings(activeMappings);
 };
 
 export type SidebarRouteAudience = { functionSlug: string; placement: "SEEKING" | "PROVIDING" };
@@ -192,22 +204,20 @@ export const deriveSidebarRouteAudience = (mappings: GovernanceMapping[]) => can
   }, {} as Record<string, SidebarRouteAudience[]>);
 
 const LIVE_BY_FUNCTION: Record<string, string[]> = {
-  buyer: ["/dashboard/bidding/my", "/dashboard/marketplace", "/dashboard/catalog", "/dashboard/enquiries", "/dashboard/sample-requests", "/dashboard/orders"],
+  buyer: [REQUIREMENTS_ROUTE, "/dashboard/marketplace", "/dashboard/catalog", "/dashboard/enquiries", "/dashboard/sample-requests", "/dashboard/orders", "/dashboard/product", "/dashboard/documents", "/dashboard/execution-enquiries"],
   seller: ["/dashboard/bidding", "/dashboard/product", "/dashboard/marketplace", "/dashboard/inventory", "/dashboard/enquiries", "/dashboard/orders"],
   "agritech-companies": ["/dashboard/execution-enquiries", "/dashboard/company", "/dashboard/requirements"],
   packaging: ["/dashboard/packaging", "/dashboard/packaging/my", "/dashboard/packaging/execution", "/dashboard/execution-enquiries", "/dashboard/orders", "/dashboard/documents"],
   testing: ["/dashboard/quality-labs", "/dashboard/quality-labs/my", "/dashboard/quality-labs/execution", "/dashboard/sample-requests", "/dashboard/documents"],
   "warehouse-storage": ["/dashboard/warehouses", "/dashboard/warehouses/operations", "/dashboard/inventory", "/dashboard/warehouse-rent"],
-  "finance-risk": ["/dashboard/orders", DOCUMENTATION_ROUTE],
   "importing-to-india": ["/dashboard/imports", "/dashboard/imports/my-listings", "/dashboard/imports/reservations", "/dashboard/orders", "/dashboard/documents", "/dashboard/execution-enquiries"],
-  "exporting-from-india": ["/dashboard/product", "/dashboard/orders", "/dashboard/documents", "/dashboard/execution-enquiries"],
   "freight-forwarding": ["/dashboard/execution-enquiries", "/dashboard/orders", "/dashboard/documents"],
   "inland-logistics": ["/dashboard/execution-enquiries", "/dashboard/orders", "/dashboard/warehouses", "/dashboard/inland-transportation", "/dashboard/inland-transportation/directory", "/dashboard/inland-transportation/opportunities", "/dashboard/inland-transportation/trips", "/dashboard/inland-transportation/fleet", "/dashboard/inland-transportation/documents", "/dashboard/inland-transportation/profile"],
 };
 
 const ALWAYS_LIVE = ["/dashboard/company", "/dashboard/requirements"];
 const INLAND_TRANSPORT_ROUTES = new Set(ASSOCIATE_SIDEBAR_ROUTES.map(([, routePath]) => routePath).filter((routePath) => routePath.startsWith("/dashboard/inland-transportation")));
-const SEEKING_ROUTES = new Set(["/dashboard/bidding/my", "/dashboard/quality-labs", "/dashboard/packaging", "/dashboard/imports", "/dashboard/imports/reservations", "/dashboard/warehouse-rent"]);
+const SEEKING_ROUTES = new Set(["/dashboard/quality-labs", "/dashboard/packaging", "/dashboard/imports", "/dashboard/imports/reservations", "/dashboard/warehouse-rent"]);
 const PROVIDING_ROUTES = new Set(["/dashboard/bidding", "/dashboard/quality-labs/my", "/dashboard/quality-labs/execution", "/dashboard/packaging/my", "/dashboard/packaging/execution", "/dashboard/imports/my-listings", "/dashboard/warehouses", "/dashboard/warehouses/operations", "/dashboard/inland-transportation", "/dashboard/inland-transportation/directory", "/dashboard/inland-transportation/opportunities", "/dashboard/inland-transportation/trips", "/dashboard/inland-transportation/fleet", "/dashboard/inland-transportation/documents", "/dashboard/inland-transportation/profile"]);
 
 export const createBaselineSidebarMappings = (functionSlugs: string[]) => functionSlugs.flatMap((functionSlug) => {

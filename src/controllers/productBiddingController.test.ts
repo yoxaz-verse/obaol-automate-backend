@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { productBiddingController, validateProductBiddingSchedule } from "./productBiddingController";
 import { AssociateCompanyModel } from "../database/models/associateCompany";
 import { AssociateModel } from "../database/models/associate";
+import { ProductVariantModel } from "../database/models/productVariant";
+import { ProductBiddingEventModel } from "../database/models/productBiddingEvent";
 
 describe("product bidding schedule validation", () => {
   const open = "2099-10-20T10:00:00.000Z";
@@ -70,5 +72,54 @@ describe("admin buying request ownership", () => {
     } as any, res);
     expect(res.status).toHaveBeenCalledWith(403);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ message: "Associates cannot create purchase requests for another company or contact." }));
+  });
+});
+
+describe("creating and publishing a sealed purchase in one submission", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(["now", "scheduled"])("uses one event upsert for %s and returns the same event on replay", async (mode) => {
+    const buyer = "507f1f77bcf86cd799439013";
+    const buyerCompany = "507f1f77bcf86cd799439012";
+    const eventId = "507f1f77bcf86cd799439014";
+    const requestKey = "b96aa697-9fa4-4b32-b5fd-1c6e33e4b8de";
+    const event = { _id: eventId, status: mode === "now" ? "OPEN" : "SCHEDULED" };
+    vi.spyOn(AssociateModel, "findById").mockReturnValue(leanResult({
+      _id: buyer, associateCompany: buyerCompany, registrationStatus: "APPROVED", isActive: true,
+    }) as any);
+    vi.spyOn(ProductVariantModel, "exists").mockResolvedValue({ _id: "507f1f77bcf86cd799439016" } as any);
+    vi.spyOn(ProductBiddingEventModel, "findOne").mockResolvedValueOnce(null).mockResolvedValueOnce(event as any);
+    const upsert = vi.spyOn(ProductBiddingEventModel, "findOneAndUpdate").mockResolvedValue(event as any);
+    const opensAt = "2099-10-20T10:00:00.000Z";
+    const req = {
+      user: { id: buyer, role: "associate" },
+      body: {
+        title: "Basmati rice",
+        product: "507f1f77bcf86cd799439015",
+        productVariant: "507f1f77bcf86cd799439016",
+        quantity: 10,
+        unit: "MT",
+        deliveryDate: "2099-10-21T00:00:00.000Z",
+        requestKey,
+        schedule: { mode, opensAt, closesAt: "2099-10-20T12:00:00.000Z" },
+      },
+    } as any;
+
+    const created = response();
+    await productBiddingController.create(req, created);
+    const replay = response();
+    await productBiddingController.create(req, replay);
+
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(upsert).toHaveBeenCalledWith(
+      { buyerCompany, createdBy: buyer, requestKey },
+      { $setOnInsert: expect.objectContaining({ status: event.status, opensAt: expect.any(Date) }) },
+      expect.objectContaining({ upsert: true }),
+    );
+    const inserted = upsert.mock.calls[0][1] as any;
+    if (mode === "now") expect(inserted.$setOnInsert.opensAt.getTime()).toBeLessThanOrEqual(Date.now());
+    else expect(inserted.$setOnInsert.opensAt).toEqual(new Date(opensAt));
+    expect(created.status).toHaveBeenCalledWith(201);
+    expect(replay.json).toHaveBeenCalledWith({ success: true, data: expect.objectContaining({ _id: eventId }) });
   });
 });

@@ -16,6 +16,7 @@ router.put("/company/functions", authenticateToken, companyFunctionController.up
 router.delete("/company/functions/:id", authenticateToken, companyFunctionController.deleteCompanyFunctionMapping.bind(companyFunctionController));
 
 // Admin management APIs
+router.get("/admin/company-functions", authenticateToken, authorizeRoles("Admin"), companyFunctionController.listFunctions.bind(companyFunctionController));
 router.post("/admin/company-functions", authenticateToken, authorizeRoles("Admin"), companyFunctionController.createFunction.bind(companyFunctionController));
 router.put("/admin/company-functions/:id", authenticateToken, authorizeRoles("Admin"), companyFunctionController.updateFunction.bind(companyFunctionController));
 router.post("/admin/company-sub-functions", authenticateToken, authorizeRoles("Admin"), companyFunctionController.createSubFunction.bind(companyFunctionController));

@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import { AssociateModel } from "../database/models/associate";
 import { getPublishedSidebarConfig } from "../services/sidebarGovernanceService";
 import { canonicalizeCompanyFunctionTaxonomySlug } from "../utils/companyCapabilities";
-import { canonicalizeGovernanceMappings, canonicalizeSidebarRoutePath } from "../utils/sidebarGovernanceRegistry";
+import { canonicalizeSidebarRoutePath, resolvePublishedCapabilityMappings } from "../utils/sidebarGovernanceRegistry";
 
 type CacheEntry = { revision: number; livePaths: Set<string>; expiresAt: number };
 const entitlementCache = new Map<string, CacheEntry>();
@@ -22,7 +22,7 @@ const resolveAssociateLivePaths = async (associateId: string) => {
   const sought = new Set((associate?.associateCompany?.soughtCapabilities || []).map(canonicalizeCompanyFunctionTaxonomySlug));
   const livePaths = new Set<string>();
 
-  for (const row of canonicalizeGovernanceMappings(published.mappings || [])) {
+  for (const row of resolvePublishedCapabilityMappings(published.mappings || [])) {
     if (row.status !== "LIVE" || row.placement === "UNASSIGNED") continue;
     const slug = canonicalizeCompanyFunctionTaxonomySlug(row.functionSlug);
     const applies = row.placement === "BOTH"

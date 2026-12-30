@@ -8,6 +8,7 @@ export interface IProductBiddingEvent extends Document {
   buyerCompany: Types.ObjectId;
   createdBy?: Types.ObjectId | null;
   createdByRole?: string;
+  requestKey?: string;
   title: string;
   product: Types.ObjectId;
   productVariant?: Types.ObjectId | null;

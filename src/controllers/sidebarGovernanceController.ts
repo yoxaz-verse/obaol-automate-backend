@@ -7,6 +7,7 @@ import {
   canonicalizeGovernanceMappings,
   deriveSidebarRouteAudience,
   migrateUnassignedFallbacks,
+  resolvePublishedCapabilityMappings,
 } from "../utils/sidebarGovernanceRegistry";
 import { canonicalizeCompanyFunctionTaxonomySlug } from "../utils/companyCapabilities";
 import {
@@ -135,7 +136,7 @@ export class SidebarGovernanceController {
           .map((value) => canonicalizeCompanyFunctionTaxonomySlug(value))));
       }
       const published = config?.published || {};
-      const canonicalMappings = canonicalizeGovernanceMappings(published.mappings as any[]);
+      const canonicalMappings = resolvePublishedCapabilityMappings(published.mappings || [], role === "admin");
       const routeAudience = deriveSidebarRouteAudience(canonicalMappings);
       const mappings = canonicalMappings.filter((row: any) => (
         row.placement !== "UNASSIGNED"

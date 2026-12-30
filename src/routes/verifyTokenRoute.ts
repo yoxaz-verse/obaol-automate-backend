@@ -2,7 +2,7 @@ import authenticateToken from "../middlewares/auth";
 import { Router } from "express";
 import { AssociateModel } from "../database/models/associate";
 import { AssociateCompanyModel } from "../database/models/associateCompany";
-import { normalizeCompanyFunctionSlugs } from "../utils/companyCapabilities";
+import { normalizeSelectableCompanyFunctionSlugs } from "../utils/companyCapabilities";
 import { OperatorModel } from "../database/models/operator";
 import { CustomerSupportAgentModel } from "../database/models/customerSupportAgent";
 import { CompanyApprovalAccess, resolveAssociateCompanyApproval } from "../utils/companyApprovalAccess";
@@ -75,8 +75,8 @@ verifyTokenRoute.get("/", authenticateToken, async (req: any, res) => {
         : (["MANAGER", "STAFF", "VIEWER"].includes(String(associate.companyRole)) ? associate.companyRole : "STAFF");
       companyPermissions = permissionsForCompanyRole(companyRole as CompanyRole);
     }
-    providedCapabilities = normalizeCompanyFunctionSlugs((company as any)?.providedCapabilities);
-    soughtCapabilities = normalizeCompanyFunctionSlugs((company as any)?.soughtCapabilities, "sought");
+    providedCapabilities = normalizeSelectableCompanyFunctionSlugs((company as any)?.providedCapabilities);
+    soughtCapabilities = normalizeSelectableCompanyFunctionSlugs((company as any)?.soughtCapabilities, "sought");
     providedCapabilityPriorities = ((company as any)?.providedCapabilityPriorities || []).map(String);
     soughtCapabilityPriorities = ((company as any)?.soughtCapabilityPriorities || []).map(String);
     companyCapabilitiesConfigured = providedCapabilities.length > 0 && soughtCapabilities.length > 0;

@@ -143,7 +143,10 @@ export class RequirementController {
     try {
       const who = await actor(req);
       if (!who) return res.status(403).json({ success: false, message: "Not allowed." });
-      const journeyType = String(req.body?.journeyType || (req.body?.mode === "TRADE" ? "BUY_PRODUCT" : "HIRE_SERVICE")).toUpperCase();
+      const journeyType: string = String(req.body?.journeyType || (req.body?.mode === "TRADE" ? "BUY_PRODUCT" : "HIRE_SERVICE")).toUpperCase();
+      if (journeyType === "BUY_PRODUCT" && process.env.LEGACY_PRODUCT_REQUIREMENT_CREATION !== "enabled") {
+        return res.status(409).json({ success: false, message: "Create a sealed purchase request from Requirements → Buy a product." });
+      }
       const mode = journeyType === "HIRE_SERVICE" ? "SERVICE_ONLY" : "TRADE";
       const title = String(req.body?.title || "").trim();
       const items = normalizeItems(req.body?.items);

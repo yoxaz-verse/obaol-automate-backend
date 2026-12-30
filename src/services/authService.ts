@@ -38,7 +38,7 @@ import {
 } from "../utils/associateRegistrationValidation";
 import { getAuthCookieOptions } from "../utils/cookieOptions";
 import { PERSISTENT_SESSION_DURATION_MS, TRANSIENT_SESSION_DURATION_MS } from "../utils/authSessionPolicy";
-import { CANONICAL_COMPANY_FUNCTION_SLUGS, COMPANY_FUNCTION_TAXONOMY_VERSION, normalizeCompanyFunctionSlugs } from "../utils/companyCapabilities";
+import { SELECTABLE_COMPANY_FUNCTION_SLUGS, COMPANY_FUNCTION_TAXONOMY_VERSION, normalizeSelectableCompanyFunctionSlugs, normalizeCompanyFunctionSlugs } from "../utils/companyCapabilities";
 import {
     COMPANY_INTERESTS,
     normalizeAssociateInterests,
@@ -447,6 +447,16 @@ const syncCompanyFunctionMappings = async (params: {
         throw new Error("One or more selected company sub-functions are invalid or inactive.");
     }
 
+    const functionIds = Array.from(new Set(subFunctions.map((sub: any) => String(sub.functionId))));
+    const functionRows = await CompanyFunctionModel.find({
+        _id: { $in: functionIds },
+        isActive: true,
+        slug: { $in: SELECTABLE_COMPANY_FUNCTION_SLUGS },
+    }).select("slug").lean();
+    if (functionRows.length !== functionIds.length) {
+        throw new Error("One or more selected company categories are unavailable.");
+    }
+
     await CompanyFunctionMappingModel.deleteMany({ companyId });
     await CompanyFunctionMappingModel.insertMany(
         subFunctions.map((sub: any) => ({
@@ -457,10 +467,6 @@ const syncCompanyFunctionMappings = async (params: {
         }))
     );
 
-    const functionIds = Array.from(new Set(subFunctions.map((sub: any) => String(sub.functionId))));
-    const functionRows = await CompanyFunctionModel.find({ _id: { $in: functionIds } })
-        .select("slug")
-        .lean();
     const capabilitySlugs = Array.from(
         new Set(functionRows.map((row: any) => String(row.slug || "").toUpperCase()).filter(Boolean))
     );
@@ -505,6 +511,7 @@ const syncCompanyFunctions = async (params: {
     const functions = await CompanyFunctionModel.find({
         _id: { $in: functionIds },
         isActive: true,
+        slug: { $in: SELECTABLE_COMPANY_FUNCTION_SLUGS },
     })
         .select("_id slug availableIn")
         .lean();
@@ -2251,7 +2258,7 @@ export const completeOnboarding = async (req: Request, res: Response) => {
 export const getRegisterOptions = async (_req: Request, res: Response) => {
     res.set("Cache-Control", "no-store, max-age=0");
     try {
-        const allowedCompanyFunctionSlugs = new Set<string>(CANONICAL_COMPANY_FUNCTION_SLUGS);
+        const allowedCompanyFunctionSlugs = new Set<string>(SELECTABLE_COMPANY_FUNCTION_SLUGS);
         const [
             designationsRes,
             statesRes,
@@ -2279,7 +2286,7 @@ export const getRegisterOptions = async (_req: Request, res: Response) => {
             ? companyFunctionsRes.value.filter((fn: any) => allowedCompanyFunctionSlugs.has(String(fn?.slug || "").trim()))
             : [];
         const functionBySlug = new Map(returnedFunctions.map((fn: any) => [String(fn?.slug || "").trim(), fn]));
-        const companyFunctions = CANONICAL_COMPANY_FUNCTION_SLUGS
+        const companyFunctions = SELECTABLE_COMPANY_FUNCTION_SLUGS
             .map((slug) => functionBySlug.get(slug))
             .filter(Boolean);
         const returnedFunctionSlugs = new Set(companyFunctions.map((fn: any) => String(fn?.slug || "").trim()));
@@ -2290,10 +2297,13 @@ export const getRegisterOptions = async (_req: Request, res: Response) => {
                 message: "Company capabilities are being configured. Please retry shortly.",
                 code: "COMPANY_FUNCTION_TAXONOMY_INCOMPLETE",
                 missingCompanyFunctionSlugs,
-                taxonomy: { version: COMPANY_FUNCTION_TAXONOMY_VERSION, expectedCount: CANONICAL_COMPANY_FUNCTION_SLUGS.length },
+                taxonomy: { version: COMPANY_FUNCTION_TAXONOMY_VERSION, expectedCount: SELECTABLE_COMPANY_FUNCTION_SLUGS.length },
             });
         }
-        const companySubFunctions = companySubFunctionsRes.status === "fulfilled" ? companySubFunctionsRes.value : [];
+        const selectableIds = new Set(companyFunctions.map((fn: any) => String(fn._id)));
+        const companySubFunctions = companySubFunctionsRes.status === "fulfilled"
+            ? companySubFunctionsRes.value.filter((row) => selectableIds.has(String(row.functionId)))
+            : [];
         const failedKeys = [
             designationsRes.status !== "fulfilled" ? "designations" : null,
             statesRes.status !== "fulfilled" ? "states" : null,
@@ -2321,7 +2331,7 @@ export const getRegisterOptions = async (_req: Request, res: Response) => {
                 failedKeys,
                 companyFunctionTaxonomy: {
                     version: COMPANY_FUNCTION_TAXONOMY_VERSION,
-                    expectedCount: CANONICAL_COMPANY_FUNCTION_SLUGS.length,
+                    expectedCount: SELECTABLE_COMPANY_FUNCTION_SLUGS.length,
                     returnedCount: companyFunctions.length,
                 },
             },
@@ -2662,11 +2672,11 @@ export const getCompanyInterestsStatus = async (req: Request, res: Response) => 
         const company = await AssociateCompanyModel.findById(associateCompanyId)
             .select("providedCapabilities soughtCapabilities providedCapabilityPriorities soughtCapabilityPriorities updatedAt")
             .lean();
-        const providedSlugs = normalizeCompanyFunctionSlugs((company as any)?.providedCapabilities);
-        const soughtSlugs = normalizeCompanyFunctionSlugs((company as any)?.soughtCapabilities, "sought");
+        const providedSlugs = normalizeSelectableCompanyFunctionSlugs(company?.providedCapabilities);
+        const soughtSlugs = normalizeSelectableCompanyFunctionSlugs(company?.soughtCapabilities, "sought");
         const functions = await CompanyFunctionModel.find({
             isActive: true,
-            slug: { $in: CANONICAL_COMPANY_FUNCTION_SLUGS },
+            slug: { $in: SELECTABLE_COMPANY_FUNCTION_SLUGS },
         }).select("_id name slug description orderIndex").sort({ orderIndex: 1, name: 1 }).lean();
         const selectedFunctions = functions.filter((row: any) => soughtSlugs.includes(String(row.slug)));
         const selectedIds = selectedFunctions.map((row: any) => String(row._id));
@@ -2789,6 +2799,9 @@ export const upsertCompanyInterests = async (req: Request, res: Response) => {
         const providedFunctionIds = Array.isArray(req.body?.providedFunctionIds) ? req.body.providedFunctionIds : [];
         const soughtFunctionIds = Array.isArray(req.body?.soughtFunctionIds) ? req.body.soughtFunctionIds : [];
         if (providedFunctionIds.length || soughtFunctionIds.length) {
+            if (roleLower === "associate") {
+                return res.status(403).json({ success: false, message: "Submit a company capability change request for admin approval." });
+            }
             if (!providedFunctionIds.length || !soughtFunctionIds.length) {
                 return res.status(400).json({ success: false, message: "Provided and sought capabilities are both required." });
             }

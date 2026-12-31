@@ -370,7 +370,7 @@ const documentEmailSenderName = async (req: Request) => {
   return actor?.name;
 };
 
-const ownedCommercialDocument = async (req: Request, res: Response, includeInvite = false, allowAdmin = false) => {
+const ownedCommercialDocument = async (req: Request, res: Response, includeInvite = false, allowAdmin = false, ownerOnly = false) => {
   if (!Types.ObjectId.isValid(String(req.params.id || ""))) {
     res.status(400).json({ success: false, message: "Invalid document id." });
     return null;
@@ -381,7 +381,8 @@ const ownedCommercialDocument = async (req: Request, res: Response, includeInvit
   if (isOperatorRole(role)) {
     const owned: any = await TradeDocumentModel.findOne(documentFilter).select("ownerCompanyId buyer.companyId seller.companyId").lean();
     const companyIds = await directAssignedCompanyIds(req.user?.id);
-    if (!owned || !documentMatchesCompanyIds(owned, companyIds)) {
+    const accessible = ownerOnly ? companyIds.some(companyId => String(companyId) === String(owned?.ownerCompanyId)) : documentMatchesCompanyIds(owned, companyIds);
+    if (!owned || !accessible) {
       res.status(403).json({ success: false, message: "Access denied." });
       return null;
     }
@@ -390,6 +391,10 @@ const ownedCommercialDocument = async (req: Request, res: Response, includeInvit
   } else if (allowAdmin && isAdminRole(role)) {
     const owned: any = await TradeDocumentModel.findOne(documentFilter).select("ownerCompanyId").lean();
     issuer = owned?.ownerCompanyId ? await AssociateCompanyModel.findById(owned.ownerCompanyId).select("name slug email phone address gstin logo") : null;
+    if (!issuer) {
+      res.status(404).json({ success: false, message: "Document or owner company not found." });
+      return null;
+    }
   } else {
     issuer = await approvedAssociateCompany(req, res);
     if (issuer) documentFilter.ownerCompanyId = issuer._id;
@@ -1343,12 +1348,17 @@ export class TradeDocumentController {
       const linkedOrder: any = await OrderModel.findOne({ sourceTradeDocumentId: (doc as any)._id })
         .select("_id status workflowStage createdAt")
         .lean();
-      const linkedInvoice: any = String((doc as any)?.type || "") === "QUOTATION"
-        ? await TradeDocumentModel.findOne({ ownerCompanyId: (doc as any).ownerCompanyId, sourceQuotationId: (doc as any)._id, isDeleted: { $ne: true } })
+      const sourceId = doc.sourceDocumentId || doc.sourceQuotationId || null;
+      const invoiceLinks = doc.type === "QUOTATION"
+        ? [{ sourceQuotationId: doc._id }, { sourceDocumentId: doc._id }]
+        : doc.type === "PROFORMA_INVOICE"
+          ? [{ sourceDocumentId: doc._id }, ...(sourceId ? [{ sourceQuotationId: sourceId }] : [])]
+          : [];
+      const linkedInvoice = invoiceLinks.length
+        ? await TradeDocumentModel.findOne({ ownerCompanyId: doc.ownerCompanyId, type: "INVOICE", isDeleted: { $ne: true }, $or: invoiceLinks })
           .select("_id documentNumber status createdAt")
           .lean()
         : null;
-      const sourceId = (doc as any).sourceDocumentId || (doc as any).sourceQuotationId || null;
       const [sourceDocument, derivedDocuments]: any[] = await Promise.all([
         sourceId
           ? TradeDocumentModel.findOne({ _id: sourceId, isDeleted: { $ne: true } }).select("_id documentNumber type status revision createdAt").lean()
@@ -1926,7 +1936,7 @@ export class TradeDocumentController {
       }
       if (existingDraft) return res.json({ success: true, data: exposeDocument(existingDraft), reused: true });
       const latest: any = await TradeDocumentModel.findOne({ ownerCompanyId: result.issuer._id, $or: [{ _id: root }, { revisionOf: root }], isDeleted: { $ne: true } }).sort({ revision: -1 }).select("revision").lean();
-      const revision = await TradeDocumentModel.create({ ...result.doc.toObject(), _id: undefined, createdAt: undefined, updatedAt: undefined, pairLegKey: null, documentNumber: await generateDocumentNumber(result.issuer._id, result.doc.type, buildCompanyCode(result.issuer)), revision: Number(latest?.revision || result.doc.revision || 1) + 1, revisionOf: root, revisionOpenKey, status: "DRAFT", orderId: null, issuedAt: null, decision: null, decidedAt: null, decisionSource: null, decisionReference: "", decisionNotes: "", decisionProofUrl: null, payments: [], inviteTokenHash: null, inviteIdempotencyKey: null, inviteExpiresAt: null, inviteRevokedAt: null, invitationSentAt: null, firstViewedAt: null, lastViewedAt: null, viewCount: 0, lastDownloadedAt: null, downloadCount: 0, auditEvents: [{ action: "REVISION_CREATED", actorId: req.user?.id || null, actorRole: "seller", metadata: { sourceId: result.doc._id } }] });
+      const revision = await TradeDocumentModel.create({ ...result.doc.toObject(), _id: undefined, createdAt: undefined, updatedAt: undefined, pairLegKey: null, invoiceSourceId: null, sourceQuotationId: null, sourceDocumentId: result.doc.sourceDocumentId || result.doc.sourceQuotationId || null, conversionRuleId: null, documentNumber: await generateDocumentNumber(result.issuer._id, result.doc.type, buildCompanyCode(result.issuer)), revision: Number(latest?.revision || result.doc.revision || 1) + 1, revisionOf: root, revisionOpenKey, status: "DRAFT", orderId: null, issuedAt: null, decision: null, decidedAt: null, decisionSource: null, decisionReference: "", decisionNotes: "", decisionProofUrl: null, payments: [], inviteTokenHash: null, inviteIdempotencyKey: null, inviteExpiresAt: null, inviteRevokedAt: null, invitationSentAt: null, firstViewedAt: null, lastViewedAt: null, viewCount: 0, lastDownloadedAt: null, downloadCount: 0, auditEvents: [{ action: "REVISION_CREATED", actorId: req.user?.id || null, actorRole: "seller", metadata: { sourceId: result.doc._id } }] });
       return res.status(201).json({ success: true, data: exposeDocument(revision), reused: false });
     } catch (error: any) {
       if (error?.code === 11000) {
@@ -1941,16 +1951,97 @@ export class TradeDocumentController {
     try { const result = await ownedCommercialDocument(req, res); if (!result) return; const root = result.doc.revisionOf || result.doc._id; const rows = await TradeDocumentModel.find({ ownerCompanyId: result.issuer._id, $or: [{ _id: root }, { revisionOf: root }] }).sort({ createdAt: 1 }).lean(); return res.json({ success: true, data: rows.map((row: any, index: number) => ({ ...exposeDocument(row), revision: index + 1, storedRevision: row.revision })) }); } catch (error) { next(error); }
   }
 
+  private async createLinkedDraft(req: Request, source: any, company: any, type: string, ruleId?: Types.ObjectId) {
+    const invoice = type === "INVOICE" && ["QUOTATION", "PROFORMA_INVOICE"].includes(source.type);
+    const quotation = invoice && source.type === "PROFORMA_INVOICE" && source.sourceDocumentId
+      ? await TradeDocumentModel.findOne({ _id: source.sourceDocumentId, ownerCompanyId: company._id, type: "QUOTATION", isDeleted: { $ne: true } }).select("_id").lean()
+      : null;
+    const quotationId = invoice && source.type === "QUOTATION" ? source._id : quotation?._id;
+    const invoiceSourceId = invoice ? quotationId || source._id : null;
+    const proformas = quotationId
+      ? await TradeDocumentModel.distinct("_id", { ownerCompanyId: company._id, type: "PROFORMA_INVOICE", sourceDocumentId: quotationId })
+      : [];
+    const existingFilter = {
+      ownerCompanyId: company._id,
+      type,
+      isDeleted: { $ne: true },
+      ...(invoice ? { $or: [
+        { invoiceSourceId },
+        ...(quotationId ? [{ sourceQuotationId: quotationId }] : []),
+        { sourceDocumentId: { $in: [source._id, ...(quotationId ? [quotationId] : []), ...proformas] } },
+      ] } : { sourceDocumentId: source._id, conversionRuleId: ruleId }),
+    };
+    const existing = await TradeDocumentModel.findOne(existingFilter);
+    if (existing) return { document: existing, reused: true };
+
+    await ensureDefaultDocumentTemplate(type);
+    const template: any = await resolveTemplateForRender(type, String(company._id));
+    const original = source.toObject();
+    try {
+      const document = await TradeDocumentModel.create({
+        type,
+        status: "DRAFT",
+        documentNumber: await generateDocumentNumber(company._id, type, buildCompanyCode(company)),
+        ownerCompanyId: company._id,
+        customerId: original.customerId,
+        buyer: original.buyer,
+        seller: original.seller,
+        lineItems: original.lineItems,
+        totals: original.totals,
+        terms: original.terms,
+        documentData: ["INVOICE", "PROFORMA_INVOICE"].includes(type)
+          ? { reference: original.documentData?.reference }
+          : original.documentData,
+        gst: original.gst ? {
+          registrationId: original.gst.registrationId,
+          placeOfSupply: original.gst.placeOfSupply,
+          recipientType: original.gst.recipientType,
+          supplyType: original.gst.supplyType,
+          reverseCharge: original.gst.reverseCharge,
+          exchangeRate: original.gst.exchangeRate,
+        } : undefined,
+        orderId: original.orderId,
+        enquiryId: original.enquiryId,
+        audienceScope: original.audienceScope,
+        direction: original.direction,
+        isDemo: original.isDemo,
+        demoTag: original.demoTag,
+        demoCreatedBy: original.demoCreatedBy,
+        sourceDocumentId: source._id,
+        sourceQuotationId: quotationId,
+        invoiceSourceId,
+        conversionRuleId: ruleId,
+        dueDate: invoice ? req.body?.dueDate || null : null,
+        selectedTemplateId: template?._id || null,
+        selectedTemplateVersion: template?.version || null,
+        createdBy: req.user?.id || null,
+        auditEvents: [{
+          action: "DOCUMENT_CONVERTED",
+          actorId: req.user?.id || null,
+          actorRole: normalizeRole(req.user?.role),
+          metadata: { sourceDocumentId: source._id, conversionRuleId: ruleId },
+        }],
+      });
+      return { document, reused: false };
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) throw error;
+      const document = await TradeDocumentModel.findOne(existingFilter);
+      if (!document) throw error;
+      return { document, reused: true };
+    }
+  }
+
   async toInvoice(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await ownedCommercialDocument(req, res); if (!result) return;
-      if (result.doc.type !== "QUOTATION" || result.doc.status !== "ACCEPTED") return res.status(409).json({ success: false, message: "An accepted quotation is required." });
-      const existing = await TradeDocumentModel.findOne({ ownerCompanyId: result.issuer._id, sourceQuotationId: result.doc._id }); if (existing) return res.json({ success: true, data: exposeDocument(existing) });
-      await ensureDefaultDocumentTemplate("INVOICE");
-      const template: any = await resolveTemplateForRender("INVOICE", String(result.issuer._id));
-      const invoice = await TradeDocumentModel.create({ ...result.doc.toObject(), _id: undefined, createdAt: undefined, updatedAt: undefined, type: "INVOICE", documentNumber: await generateDocumentNumber(result.issuer._id, "INVOICE", buildCompanyCode(result.issuer)), revision: 1, revisionOf: null, sourceQuotationId: result.doc._id, status: "DRAFT", validUntil: null, dueDate: req.body?.dueDate || null, issuedAt: null, selectedTemplateId: template?._id || null, selectedTemplateVersion: template?.version || null, templateSnapshot: null, decision: null, decidedAt: null, decisionSource: null, payments: [], inviteTokenHash: null, inviteExpiresAt: null, inviteRevokedAt: null, auditEvents: [{ action: "CREATED_FROM_QUOTATION", actorId: req.user?.id || null, actorRole: "seller", metadata: { quotationId: result.doc._id } }] });
-      return res.status(201).json({ success: true, data: exposeDocument(invoice) });
-    } catch (error: any) { if (error?.code === 11000) { const existing = await TradeDocumentModel.findOne({ sourceQuotationId: req.params.id }); return res.json({ success: true, data: exposeDocument(existing) }); } next(error); }
+      const result = await ownedCommercialDocument(req, res, false, true, true);
+      if (!result) return;
+      const { doc, issuer } = result;
+      if (!(doc.type === "QUOTATION" && doc.status === "ACCEPTED") && !(doc.type === "PROFORMA_INVOICE" && doc.status === "SENT")) {
+        return res.status(409).json({ success: false, message: "An accepted quotation or published proforma invoice is required." });
+      }
+      const { document, reused } = await this.createLinkedDraft(req, doc, issuer, "INVOICE");
+      return res.status(reused ? 200 : 201).json({ success: true, data: exposeDocument(document), reused });
+    } catch (error) { next(error); }
   }
 
   async convert(req: Request, res: Response, next: NextFunction) {
@@ -1959,12 +2050,8 @@ export class TradeDocumentController {
       const rule: any = await DocumentConversionRuleModel.findOne({ _id: req.params.ruleId, sourceType: result.doc.type, sourceStatuses: result.doc.status, isActive: true, isDeleted: { $ne: true } }).lean();
       if (!rule) return res.status(409).json({ success: false, message: "This conversion is not available for the document's current type and status." });
       if (rule.targetKind === "DOCUMENT") {
-        const existing = await TradeDocumentModel.findOne({ ownerCompanyId: result.issuer._id, sourceDocumentId: result.doc._id, conversionRuleId: rule._id, isDeleted: { $ne: true } });
-        if (existing) return res.json({ success: true, data: exposeDocument(existing), targetKind: "DOCUMENT", reused: true });
-        await ensureDefaultDocumentTemplate(rule.targetDocumentType);
-        const template: any = await resolveTemplateForRender(rule.targetDocumentType, String(result.issuer._id));
-        const converted = await TradeDocumentModel.create({ ...result.doc.toObject(), _id: undefined, createdAt: undefined, updatedAt: undefined, type: rule.targetDocumentType, documentNumber: await generateDocumentNumber(result.issuer._id, rule.targetDocumentType, buildCompanyCode(result.issuer)), revision: 1, revisionOf: null, revisionOpenKey: null, sourceQuotationId: null, sourceDocumentId: result.doc._id, conversionRuleId: rule._id, status: "DRAFT", issuedAt: null, selectedTemplateId: template?._id || null, selectedTemplateVersion: template?.version || null, templateSnapshot: null, decision: null, decidedAt: null, decisionSource: null, payments: [], inviteTokenHash: null, inviteExpiresAt: null, inviteRevokedAt: null, auditEvents: [{ action: "DOCUMENT_CONVERTED", actorId: req.user?.id || null, actorRole: normalizeRole(req.user?.role), metadata: { sourceDocumentId: result.doc._id, conversionRuleId: rule._id } }] });
-        return res.status(201).json({ success: true, data: exposeDocument(converted), targetKind: "DOCUMENT", reused: false });
+        const { document, reused } = await this.createLinkedDraft(req, result.doc, result.issuer, rule.targetDocumentType, rule._id);
+        return res.status(reused ? 200 : 201).json({ success: true, data: exposeDocument(document), targetKind: "DOCUMENT", reused });
       }
       const existingOrder: any = await OrderModel.findOne({ sourceTradeDocumentId: result.doc._id, documentConversionRuleId: rule._id });
       if (existingOrder) {
@@ -2021,13 +2108,46 @@ export class TradeDocumentController {
 
   async addPayment(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await ownedCommercialDocument(req, res); if (!result) return;
-      if (result.doc.type !== "INVOICE" || result.doc.status === "DRAFT") return res.status(409).json({ success: false, message: "Only issued invoices can receive payments." });
-      const amount = round2(Number(req.body?.amount)); const current = exposeDocument(result.doc);
-      if (!Number.isFinite(amount) || amount <= 0 || amount > current.balanceDue) return res.status(400).json({ success: false, message: "Payment amount must be positive and cannot exceed the balance due." });
-      result.doc.payments.push({ amount, paidAt: req.body?.paidAt ? new Date(req.body.paidAt) : new Date(), reference: String(req.body?.reference || ""), notes: String(req.body?.notes || ""), recordedBy: req.user?.id || null });
-      result.doc.auditEvents.push({ action: "PAYMENT_RECORDED", actorId: req.user?.id || null, actorRole: "seller", metadata: { amount, reference: req.body?.reference || "" } }); await result.doc.save();
-      return res.json({ success: true, data: exposeDocument(result.doc) });
+      const result = await ownedCommercialDocument(req, res, false, false, true); if (!result) return;
+      if (result.doc.type !== "INVOICE" || !PUBLISHED_DOCUMENT_STATUSES.includes(result.doc.status)) {
+        return res.status(409).json({ success: false, message: "Only issued invoices can receive payments." });
+      }
+      const amount = round2(Number(req.body?.amount));
+      const paidAt = req.body?.paidAt ? new Date(req.body.paidAt) : new Date();
+      const requestId = cleanText(req.body?.requestId, 100);
+      const reference = cleanText(req.body?.reference, 250);
+      const notes = cleanText(req.body?.notes, 1000);
+      if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(paidAt.getTime())) {
+        return res.status(400).json({ success: false, message: "Enter a positive payment amount and a valid date." });
+      }
+      const paymentFilter = {
+        _id: result.doc._id,
+        ownerCompanyId: result.issuer._id,
+        type: "INVOICE",
+        status: { $in: PUBLISHED_DOCUMENT_STATUSES },
+        isDeleted: { $ne: true },
+      };
+      const payment = { amount, paidAt, reference, notes, requestId: requestId || null, recordedBy: req.user?.id || null };
+      const updated = await TradeDocumentModel.findOneAndUpdate({
+        ...paymentFilter,
+        ...(requestId ? { "payments.requestId": { $ne: requestId } } : {}),
+        $expr: { $gte: [
+          { $round: [{ $subtract: ["$totals.grandTotal", { $sum: "$payments.amount" }] }, 2] },
+          amount,
+        ] },
+      }, {
+        $push: {
+          payments: payment,
+          auditEvents: { action: "PAYMENT_RECORDED", actorId: req.user?.id || null, actorRole: normalizeRole(req.user?.role), metadata: { amount, reference }, createdAt: new Date() },
+        },
+      }, { new: true, runValidators: true });
+      if (updated) return res.json({ success: true, data: exposeDocument(updated) });
+      if (requestId) {
+        const recorded = await TradeDocumentModel.findOne({ ...paymentFilter, "payments.requestId": requestId });
+        if (recorded) return res.json({ success: true, data: exposeDocument(recorded) });
+      }
+      return res.status(409).json({ success: false, message: "This payment exceeds the current balance or the invoice is no longer available for payments." });
+
     } catch (error) { next(error); }
   }
 

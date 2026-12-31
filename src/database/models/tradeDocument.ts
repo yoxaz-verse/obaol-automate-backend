@@ -112,6 +112,7 @@ const TradeDocumentSchema: Schema = new Schema(
     revisionOpenKey: { type: String, default: null },
     sourceQuotationId: { type: Schema.Types.ObjectId, ref: "TradeDocument", default: null, index: true },
     sourceDocumentId: { type: Schema.Types.ObjectId, ref: "TradeDocument", default: null, index: true },
+    invoiceSourceId: { type: Schema.Types.ObjectId, ref: "TradeDocument", default: null },
     conversionRuleId: { type: Schema.Types.ObjectId, ref: "DocumentConversionRule", default: null, index: true },
     issueDate: { type: Date, default: Date.now },
     validUntil: { type: Date, default: null },
@@ -165,7 +166,7 @@ const TradeDocumentSchema: Schema = new Schema(
     terms: { type: TermsSchema, default: {} },
     gst: { type: new Schema({ registrationId: { type: Schema.Types.ObjectId, ref: "GstRegistration", default: null }, placeOfSupply: { type: String, default: "" }, recipientType: { type: String, enum: ["REGISTERED", "UNREGISTERED", "COMPOSITION", "UIN"], default: "UNREGISTERED" }, supplyType: { type: String, enum: ["DOMESTIC", "EXPORT", "SEZ"], default: "DOMESTIC" }, reverseCharge: { type: Boolean, default: false }, noteType: { type: String, enum: ["CREDIT", "DEBIT", null], default: null }, originalInvoiceId: { type: Schema.Types.ObjectId, ref: "TradeDocument", default: null }, exchangeRate: { type: Number, default: 1 }, filingLockedAt: { type: Date, default: null }, filedReturnId: { type: Schema.Types.ObjectId, ref: "GstReturn", default: null } }, { _id: false }), default: {} },
     payments: {
-      type: [{ amount: { type: Number, required: true }, paidAt: { type: Date, required: true }, reference: { type: String, default: "" }, notes: { type: String, default: "" }, recordedBy: { type: Schema.Types.ObjectId, default: null } }],
+      type: [{ amount: { type: Number, required: true }, paidAt: { type: Date, required: true }, reference: { type: String, default: "" }, notes: { type: String, default: "" }, requestId: { type: String, default: null }, recordedBy: { type: Schema.Types.ObjectId, default: null } }],
       default: [],
     },
     decision: { type: String, enum: ["ACCEPTED", "REJECTED", null], default: null },
@@ -219,6 +220,7 @@ TradeDocumentSchema.index({ finalizedChecksum: 1 }, { sparse: true });
 TradeDocumentSchema.index({ inviteTokenHash: 1 }, { sparse: true });
 TradeDocumentSchema.index({ ownerCompanyId: 1, sourceQuotationId: 1 }, { unique: true, partialFilterExpression: { sourceQuotationId: { $type: "objectId" } } });
 TradeDocumentSchema.index({ ownerCompanyId: 1, sourceDocumentId: 1, conversionRuleId: 1 }, { unique: true, partialFilterExpression: { sourceDocumentId: { $type: "objectId" }, conversionRuleId: { $type: "objectId" } } });
+TradeDocumentSchema.index({ ownerCompanyId: 1, invoiceSourceId: 1 }, { unique: true, partialFilterExpression: { invoiceSourceId: { $type: "objectId" } } });
 TradeDocumentSchema.index({ revisionOpenKey: 1 }, { unique: true, partialFilterExpression: { revisionOpenKey: { $type: "string" } } });
 TradeDocumentSchema.index({ legacyCommercialDocumentId: 1 }, { unique: true, partialFilterExpression: { legacyCommercialDocumentId: { $type: "objectId" } } });
 

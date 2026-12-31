@@ -14,6 +14,12 @@ const ProductBiddingEventSchema = new Schema<IProductBiddingEvent>({
   unit: { type: String, enum: ["KG", "MT", "Quintal"], required: true },
   specifications: { type: String, trim: true, maxlength: 2000, default: "" },
   deliveryLocation: { type: String, trim: true, maxlength: 500, default: "" },
+  deliveryPin: { type: String, match: /^[1-9][0-9]{5}$/ },
+  deliveryDay: { type: String },
+  deliveryCoordinates: { type: new Schema({
+    latitude: { type: Number, required: true, min: -90, max: 90 },
+    longitude: { type: Number, required: true, min: -180, max: 180 },
+  }, { _id: false }), default: undefined },
   deliveryDate: { type: Date, default: null },
   buyerNotes: { type: String, trim: true, maxlength: 2000, default: "" },
   opensAt: { type: Date, default: null, index: true },

@@ -61,7 +61,7 @@ const notifyAssociates = async (ids: any[], event: any, type: string, title: str
 const baseEvent = (event: any, offerCount = 0, includeOwnership = false) => ({
   _id: idOf(event), title: event.title, product: event.product, productVariant: event.productVariant,
   quantity: event.quantity, unit: event.unit, specifications: event.specifications,
-  deliveryLocation: event.deliveryLocation, deliveryDate: event.deliveryDate, buyerNotes: event.buyerNotes,
+  deliveryLocation: event.deliveryLocation, deliveryPin: event.deliveryPin, deliveryDay: event.deliveryDay, deliveryDate: event.deliveryDate, buyerNotes: event.buyerNotes,
   opensAt: event.opensAt, closesAt: event.closesAt, status: event.status,
   offerCount, createdAt: event.createdAt, updatedAt: event.updatedAt,
   winningOffer: event.winningOffer ? idOf(event.winningOffer) : null,
@@ -97,6 +97,9 @@ export class ProductBiddingController {
     }
     const input = payloadFrom(req.body);
     if (!input.title || !isId(input.product) || !isId(input.productVariant) || (!Number.isFinite(Number(input.quantity)) || Number(input.quantity) <= 0) || !["KG", "MT", "Quintal"].includes(String(input.unit))) return fail(res, 400, "Title, product, variant, quantity, and unit are required.");
+    const specifications = typeof input.specifications === "string" ? input.specifications.trim() : "";
+    if (!specifications || specifications.length > 2000) return fail(res, 400, "Enter specifications and terms (up to 2,000 characters).");
+    input.specifications = specifications;
     const disclosureViolation = disclosureError(input);
     if (disclosureViolation) return fail(res, 400, disclosureViolation);
     const variant = await ProductVariantModel.exists({ _id: input.productVariant, product: input.product, isDeleted: { $ne: true }, approvalStatus: { $in: ["APPROVED", null] } });
@@ -118,9 +121,39 @@ export class ProductBiddingController {
       }
       const scheduleError = validateProductBiddingSchedule(opensAt, schedule.closesAt, input.deliveryDate);
       if (scheduleError) return fail(res, 400, scheduleError);
+      const pin = typeof req.body.deliveryPin === "string" ? req.body.deliveryPin.trim() : "";
+      if (req.body.deliveryPin != null && (typeof req.body.deliveryPin !== "string" || (pin && !/^[1-9][0-9]{5}$/.test(pin)))) {
+        return fail(res, 400, "Enter a valid six-digit delivery PIN code.");
+      }
+      const coordinates = req.body.deliveryCoordinates;
+      if (coordinates != null && (
+        !Number.isFinite(coordinates.latitude) || Math.abs(coordinates.latitude) > 90 ||
+        !Number.isFinite(coordinates.longitude) || Math.abs(coordinates.longitude) > 180
+      )) return fail(res, 400, "Select a valid delivery point on the map.");
+
+      const deliveryDay = req.body.deliveryDay;
+      if (deliveryDay !== undefined) {
+        try {
+          const dayFormat = new Intl.DateTimeFormat("en-CA", {
+            timeZone: req.body.timeZone || "UTC", year: "numeric", month: "2-digit", day: "2-digit",
+          });
+          const day = (date: Date) => {
+            const parts = dayFormat.formatToParts(date);
+            return ["year", "month", "day"].map((type) => parts.find((part) => part.type === type)?.value).join("-");
+          };
+          if (deliveryDay !== day(new Date(input.deliveryDate)) || deliveryDay <= day(new Date(schedule.closesAt))) {
+            return fail(res, 400, "Delivery must be on a later day than closing.");
+          }
+        } catch {
+          return fail(res, 400, "Choose a valid delivery date and time zone.");
+        }
+      }
       const purchase = {
         ...input,
         ...ownership,
+        ...(pin ? { deliveryPin: pin } : {}),
+        ...(coordinates != null ? { deliveryCoordinates: { latitude: coordinates.latitude, longitude: coordinates.longitude } } : {}),
+        ...(deliveryDay ? { deliveryDay } : {}),
         createdAt: now,
         updatedAt: now,
         opensAt,
@@ -259,6 +292,7 @@ export class ProductBiddingController {
       const rows = byEvent.get(idOf(event)) || [];
       const base: any = baseEvent(event, rows.filter((row) => row.status !== "WITHDRAWN").length, roleOf(req) === "admin");
       const owns = idOf(event.buyerCompany) === who?.companyId;
+      if (mode === "buyer") base.deliveryCoordinates = event.deliveryCoordinates;
       if (mode === "seller") {
         delete base.buyerNotes;
         delete base.draftEnquiry;
@@ -310,7 +344,7 @@ export class ProductBiddingController {
       existing.revisions.push({ unitPrice: existing.unitPrice, listing: existing.listing, offeredQuantity: existing.offeredQuantity, unit: existing.unit, validUntil: existing.validUntil, note: existing.note, revisedAt: new Date(), revisedBy: who.id });
       Object.assign(existing, next); offer = await existing.save();
     } else offer = await ProductBidOfferModel.create({ ...next, event: event._id, seller: who.id, sellerCompany: who.companyId });
-    await notifyAssociates([event.buyer], event, existing ? "PRODUCT_BID_UPDATED" : "PRODUCT_BID_SUBMITTED", existing ? "Sealed offer updated" : "Sealed offer received", `A confidential offer was ${existing ? "updated" : "submitted"} for ${event.title}.`, who.id, `/dashboard/requirements/purchases?eventId=${idOf(event)}`);
+    await notifyAssociates([event.buyer], event, existing ? "PRODUCT_BID_UPDATED" : "PRODUCT_BID_SUBMITTED", existing ? "Sealed offer updated" : "Sealed offer received", `A confidential offer was ${existing ? "updated" : "submitted"} for ${event.title}.`, who.id, `/dashboard/requirements/purchases/${idOf(event)}`);
     return res.status(existing ? 200 : 201).json({ success: true, data: offer });
   }
 
@@ -365,7 +399,7 @@ export class ProductBiddingController {
     }
     const allOffers: any[] = await ProductBidOfferModel.find({ event: event._id }).select("seller status").lean();
     await notifyAssociates(allOffers.map((row) => row.seller), event, "PRODUCT_BIDDING_AWARDED", "Bidding result available", `${event.title} has been awarded.`, who?.id);
-    await notifyAssociates([event.buyer], event, "PRODUCT_BIDDING_ENQUIRY_READY", "Draft enquiry ready", `Review and confirm the draft enquiry for ${event.title}.`, undefined, `/dashboard/requirements/purchases?eventId=${idOf(event)}`);
+    await notifyAssociates([event.buyer], event, "PRODUCT_BIDDING_ENQUIRY_READY", "Draft enquiry ready", `Review and confirm the draft enquiry for ${event.title}.`, undefined, `/dashboard/requirements/purchases/${idOf(event)}`);
     return res.json({ success: true, data: baseEvent(result) });
   }
 

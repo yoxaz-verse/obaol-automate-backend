@@ -56,7 +56,7 @@ export const synchronizeAllProductBiddingLifecycles = async (now = new Date()) =
     if (!claimed) continue;
     const sellers = await ProductBidOfferModel.find({ event: event._id, status: "SUBMITTED" }).distinct("seller");
     await Promise.all([
-      notify([event.buyer], event, "PRODUCT_BIDDING_CLOSING_SOON", "Bidding closes soon", `${event.title} closes within one hour.`, `/dashboard/requirements/purchases?eventId=${event._id}`),
+      notify([event.buyer], event, "PRODUCT_BIDDING_CLOSING_SOON", "Bidding closes soon", `${event.title} closes within one hour.`, `/dashboard/requirements/purchases/${event._id}`),
       notify(sellers, event, "PRODUCT_BIDDING_CLOSING_SOON", "Bidding closes soon", `${event.title} closes within one hour.`),
     ]);
   }
@@ -69,7 +69,7 @@ export const synchronizeAllProductBiddingLifecycles = async (now = new Date()) =
     if (!claimed) continue;
     const sellers = await ProductBidOfferModel.find({ event: event._id }).distinct("seller");
     await Promise.all([
-      notify([event.buyer], event, "PRODUCT_BIDDING_CLOSED", "Bidding closed", `${event.title} is now closed.`, `/dashboard/requirements/purchases?eventId=${event._id}`),
+      notify([event.buyer], event, "PRODUCT_BIDDING_CLOSED", "Bidding closed", `${event.title} is now closed.`, `/dashboard/requirements/purchases/${event._id}`),
       notify(sellers, event, "PRODUCT_BIDDING_CLOSED", "Bidding closed", `${event.title} is now closed.`),
     ]);
   }

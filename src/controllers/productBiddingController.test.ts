@@ -98,6 +98,7 @@ describe("creating and publishing a sealed purchase in one submission", () => {
         product: "507f1f77bcf86cd799439015",
         productVariant: "507f1f77bcf86cd799439016",
         quantity: 10,
+        specifications: "25 kg food-grade packaging",
         unit: "MT",
         deliveryDate: "2099-10-21T00:00:00.000Z",
         requestKey,

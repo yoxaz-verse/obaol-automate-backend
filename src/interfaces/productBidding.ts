@@ -16,6 +16,9 @@ export interface IProductBiddingEvent extends Document {
   unit: "KG" | "MT" | "Quintal";
   specifications?: string;
   deliveryLocation?: string;
+  deliveryPin?: string;
+  deliveryDay?: string;
+  deliveryCoordinates?: { latitude: number; longitude: number };
   deliveryDate?: Date | null;
   buyerNotes?: string;
   opensAt?: Date | null;

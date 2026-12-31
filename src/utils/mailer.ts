@@ -70,7 +70,11 @@ export const verifySmtpTransport = async (purpose: MailPurpose = "auth") => {
   return true;
 };
 
-const sendEmail = async (purpose: MailPurpose, payload: { toEmail: string; subject: string; textPart: string; htmlPart: string; fromNameOverride?: string }) => {
+type EmailDeliveryOptions = Pick<nodemailer.SendMailOptions, "cc" | "attachments">;
+
+export const tradeDocumentSender = () => senderByPurpose("notify").user;
+
+const sendEmail = async (purpose: MailPurpose, payload: EmailDeliveryOptions & { toEmail: string; subject: string; textPart: string; htmlPart: string; fromNameOverride?: string }) => {
   const { user, name } = senderByPurpose(purpose);
   const transporter = getTransporter(purpose);
   const fromName = String(payload.fromNameOverride || name || "").trim();
@@ -81,6 +85,8 @@ const sendEmail = async (purpose: MailPurpose, payload: { toEmail: string; subje
     subject: payload.subject,
     text: payload.textPart,
     html: payload.htmlPart,
+    cc: payload.cc,
+    attachments: payload.attachments,
   });
 };
 
@@ -238,7 +244,8 @@ export async function sendTradeDocumentEmail(
   toEmail: string,
   subject: string,
   htmlPart: string,
-  textPart: string
+  textPart: string,
+  deliveryOptions: EmailDeliveryOptions = {}
 ) {
   console.log(`📧 Sending trade document email to: ${toEmail}`);
   try {
@@ -248,8 +255,13 @@ export async function sendTradeDocumentEmail(
       textPart,
       htmlPart,
       fromNameOverride: "OBAOL Trade Desk",
+      ...deliveryOptions,
     });
+    if (Array.isArray(result.accepted) && !result.accepted.some((email: string) => email.toLowerCase() === toEmail.toLowerCase())) {
+      throw new Error("The recipient address was rejected.");
+    }
     console.log("✅ Trade doc email sent. MessageId:", result.messageId);
+    return result;
   } catch (error: any) {
     console.error(
       "❌ Failed to send trade document SMTP email to:",

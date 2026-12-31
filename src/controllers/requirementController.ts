@@ -4,6 +4,8 @@ import { Types } from "mongoose";
 import { RequirementModel } from "../database/models/requirement";
 import { AssociateModel } from "../database/models/associate";
 import { AssociateCompanyModel } from "../database/models/associateCompany";
+import { ProductBiddingEventModel } from "../database/models/productBiddingEvent";
+import { resolveProductBiddingStatus } from "../services/productBiddingService";
 import { OrderModel } from "../database/models/order";
 import { REQUIREMENT_ITEM_TYPES } from "../interfaces/requirement";
 import { InlandVehicleModel } from "../database/models/inlandTransportation";
@@ -203,6 +205,67 @@ export class RequirementController {
     row.partyApproval.status = decision; row.partyApproval.respondedAt = new Date(); row.partyApproval.approvedAt = decision === "APPROVED" ? new Date() : null; row.partyApproval.rejectedAt = decision === "REJECTED" ? new Date() : null; row.partyApproval.confirmationTokenHash = "";
     row.activity.push({ action: `SELLER_${decision}`, actorId: row.createdBy, metadata: { guest: true } }); await row.save();
     return res.json({ success: true, data: { reference: row.reference, decision } });
+  };
+
+  workspace = async (req: Request, res: Response) => {
+    const who = await actor(req);
+    if (!who || !Types.ObjectId.isValid(who.userId)) {
+      return res.status(403).json({ success: false, message: "Not allowed." });
+    }
+    const type = String(req.query.type || "");
+    if (type && !journeys.has(type)) {
+      return res.status(400).json({ success: false, message: "Invalid requirement type." });
+    }
+
+    const page = Math.max(1, Number.parseInt(String(req.query.page), 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit), 10) || 24));
+    const userId = new Types.ObjectId(who.userId);
+    const companyId = Types.ObjectId.isValid(who.companyId) ? new Types.ObjectId(who.companyId) : null;
+    const isAdmin = role(req) === "admin";
+    const requirementsScope = isAdmin ? {} : {
+      $or: [{ createdBy: userId }, ...(companyId ? [{ ownerCompanyId: companyId }] : [])],
+    };
+
+    const pipeline: Parameters<typeof RequirementModel.aggregate>[0] = [
+      { $match: { ...requirementsScope, ...(type ? { journeyType: type } : {}) } },
+      { $project: { title: 1, description: 1, reference: 1, status: 1, journeyType: 1, updatedAt: 1, source: { $literal: "requirement" } } },
+    ];
+
+    if (!type || type === "BUY_PRODUCT") {
+      let purchaseScope: Record<string, unknown> = {};
+      if (role(req) === "associate") {
+        const approved = companyId && await AssociateModel.exists({ _id: userId, registrationStatus: "APPROVED", isActive: true, isDeleted: { $ne: true } });
+        purchaseScope = approved ? { buyerCompany: companyId } : { _id: null };
+      } else if (!isAdmin) {
+        const companies = await AssociateCompanyModel.find({ assignedOperator: userId }).distinct("_id");
+        purchaseScope = { buyerCompany: { $in: companies } };
+      }
+      pipeline.push({ $unionWith: { coll: ProductBiddingEventModel.collection.name, pipeline: [
+        { $match: purchaseScope },
+        { $project: { title: 1, status: 1, opensAt: 1, closesAt: 1, updatedAt: 1,
+          description: "$specifications", journeyType: { $literal: "BUY_PRODUCT" }, source: { $literal: "purchase" } } },
+      ] } });
+    }
+
+    if (!type || type === "TRACK_EXISTING") {
+      pipeline.push({ $unionWith: { coll: OrderModel.collection.name, pipeline: [
+        { $match: { isExternal: true, ...(isAdmin ? {} : { externalCreatedBy: userId }) } },
+        { $project: { status: 1, updatedAt: 1, reference: "$trackingId",
+          title: { $ifNull: ["$externalProduct.name", "Existing order"] },
+          journeyType: { $literal: "TRACK_EXISTING" }, source: { $literal: "order" } } },
+      ] } });
+    }
+
+    pipeline.push({ $facet: {
+      data: [{ $sort: { updatedAt: -1, _id: -1, source: 1 } }, { $skip: (page - 1) * limit }, { $limit: limit }],
+      count: [{ $count: "total" }],
+    } });
+    const [result] = await RequirementModel.aggregate(pipeline);
+    const now = new Date();
+    const data = result.data.map((row: any) => row.source === "purchase"
+      ? { ...row, status: resolveProductBiddingStatus(row.status, row.opensAt, row.closesAt, now) }
+      : row);
+    return res.json({ success: true, data, pagination: { page, limit, total: result.count[0]?.total || 0 } });
   };
 
   list = async (req: Request, res: Response) => {

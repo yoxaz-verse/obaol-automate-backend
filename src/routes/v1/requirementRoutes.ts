@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { asyncHandler } from "../../core/http/asyncHandler";
 import authenticateToken from "../../middlewares/auth";
 import { RequirementController } from "../../controllers/requirementController";
 import { requireSidebarEntitlement } from "../../middlewares/sidebarEntitlement";
@@ -11,6 +12,7 @@ router.use(authenticateToken);
 router.use(requireSidebarEntitlement("/dashboard/requirements"));
 router.post("/", controller.create);
 router.get("/", controller.list);
+router.get("/workspace", asyncHandler(controller.workspace));
 router.get("/:id", controller.get);
 router.patch("/:id", controller.update);
 router.post("/:id/publish", controller.publish);

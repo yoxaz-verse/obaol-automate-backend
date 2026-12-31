@@ -25,7 +25,7 @@ import { DocumentConversionRuleModel } from "../database/models/documentConversi
 import { prepareExternalOrder } from "../services/orders/externalOrder.service";
 import { buildExternalDealSnapshot, validatePaymentPlan } from "../services/orders/dealSnapshot.service";
 import { buildTradeDocumentEmail } from "../utils/emailTemplates/tradeDocumentEmail";
-import { sendTradeDocumentEmail } from "../utils/mailer";
+import { sendTradeDocumentEmail, tradeDocumentSender } from "../utils/mailer";
 import { TradeDocumentDecisionOtpModel } from "../database/models/tradeDocumentDecisionOtp";
 import { resolvePublicFrontendUrl } from "../utils/publicFrontendUrl";
 import { getObjectBuffer, getObjectStream, putObject } from "../services/objectStorageService";
@@ -34,7 +34,8 @@ import { notificationService } from "../services/notificationService";
 import { NotificationEntityTypes, NotificationTypes } from "../constants/notificationTypes";
 import { obaolConfigMessage, resolveObaolCompany } from "../utils/obaolCompanyConfig";
 import { DocumentEmailDeliveryModel } from "../database/models/documentEmailDelivery";
-import { sendCompanyDocumentEmail, usableConnection } from "../services/companyMailService";
+import { OperatorModel } from "../database/models/operator";
+import { AdminModel } from "../database/models/admin";
 import { WhatsappDeliveryModel } from "../database/models/whatsappDelivery";
 import { sendWhatsappTemplate, uploadWhatsappPdf, usableWhatsappConnection } from "../services/whatsappService";
 import { normalizePhoneInput } from "../utils/phone";
@@ -355,6 +356,20 @@ const buildDocumentPdf = (doc: any) => {
   return Buffer.from(pdf);
 };
 
+const documentEmailSenderName = async (req: Request) => {
+  const role = normalizeRole(req.user?.role);
+  if (isOperatorRole(role)) {
+    const actor = await OperatorModel.findById(req.user?.id).select("name").lean();
+    return actor?.name;
+  }
+  if (isAdminRole(role)) {
+    const actor = await AdminModel.findById(req.user?.id).select("name").lean();
+    return actor?.name;
+  }
+  const actor = await AssociateModel.findById(req.user?.id).select("name").lean();
+  return actor?.name;
+};
+
 const ownedCommercialDocument = async (req: Request, res: Response, includeInvite = false, allowAdmin = false) => {
   if (!Types.ObjectId.isValid(String(req.params.id || ""))) {
     res.status(400).json({ success: false, message: "Invalid document id." });
@@ -498,6 +513,7 @@ const computeTotals = (ratePerKg: number, commissionPerKg: number, quantityMT: n
 };
 
 const normalizeDocStatus = normalizeDocumentStatus;
+const PUBLISHED_DOCUMENT_STATUSES = ["SENT", "ACCEPTED", "REJECTED"];
 
 const resolveInquiryStageForDocument = (enquiry: any, docType: string, docStatus: string) => {
   const status = normalizeDocStatus(docStatus);
@@ -1168,7 +1184,7 @@ export class TradeDocumentController {
       const [total, drafts, pendingVerification, shared, extractionReview] = await Promise.all([
         TradeDocumentModel.countDocuments(query), TradeDocumentModel.countDocuments({ ...query, status: "DRAFT" }),
         TradeDocumentModel.countDocuments({ ...query, verifiedStatus: "PENDING", sourceMode: "UPLOADED" }),
-        TradeDocumentModel.countDocuments({ ...query, status: { $in: ["SENT", "ACCEPTED", "REJECTED"] } }),
+        TradeDocumentModel.countDocuments({ ...query, status: { $in: PUBLISHED_DOCUMENT_STATUSES } }),
         TradeDocumentModel.countDocuments({ ...query, extractionStatus: { $in: ["REVIEW_REQUIRED", "FAILED"] } }),
       ]);
       return res.json({ success: true, data: { total, drafts, pendingVerification, shared, extractionReview } });
@@ -1177,6 +1193,7 @@ export class TradeDocumentController {
 
   async list(req: Request, res: Response, next: NextFunction) {
     try {
+      res.setHeader("Cache-Control", "private, no-store, max-age=0");
       const role = normalizeRole(req.user?.role);
       const userId = String(req.user?.id || "").trim();
       const page = Math.max(parseInt(String(req.query?.page || "1"), 10), 1);
@@ -1191,7 +1208,7 @@ export class TradeDocumentController {
       const to = req.query?.to ? new Date(String(req.query.to)) : null;
 
       const query: any = { isDeleted: { $ne: true } };
-      if (status) query.status = status;
+      if (status) query.status = status === "PUBLISHED" ? { $in: PUBLISHED_DOCUMENT_STATUSES } : status;
       if (type) query.type = type;
       if (enquiryId) query.enquiryId = enquiryId;
       if (orderId) query.orderId = orderId;
@@ -1724,7 +1741,7 @@ export class TradeDocumentController {
       let emailDelivery: "notRequested" | "sent" | "failed" = "notRequested", emailWarning = "";
       if (sendEmail) {
         try {
-          const template = buildTradeDocumentEmail({ docType: result.doc.type, documentNumber: result.doc.documentNumber, status: result.doc.status, buyerName: result.doc.buyer?.name, sellerName: result.doc.seller?.name, recipientName: recipientParty?.contactName || recipientParty?.name, invitationUrl: inviteUrl, expiresAt: result.doc.inviteExpiresAt.toISOString(), message });
+          const template = buildTradeDocumentEmail({ docType: result.doc.type, documentNumber: result.doc.documentNumber, status: result.doc.status, buyerName: result.doc.buyer?.name, sellerName: result.doc.seller?.name, recipientName: recipientParty?.contactName || recipientParty?.name, invitationUrl: inviteUrl, expiresAt: result.doc.inviteExpiresAt.toISOString(), message, companyName: result.issuer.name, senderName: await documentEmailSenderName(req), obaolUrl: frontendUrl });
           await sendTradeDocumentEmail(recipientEmail, template.subject, template.htmlPart, template.textPart);
           emailDelivery = "sent";
           result.doc.auditEvents.push({ action: "INVITATION_EMAIL_SENT", actorId: req.user?.id || null, actorRole: normalizeRole(req.user?.role), metadata: { recipientEmail } });
@@ -2090,13 +2107,17 @@ export class TradeDocumentController {
 
   async emailDocument(req: Request, res: Response, next: NextFunction) {
     let delivery: any = null;
+    let accepted = false;
+    let companyId: Types.ObjectId | undefined;
     try {
       const result = await ownedCommercialDocument(req, res, true, true); if (!result) return;
+      companyId = result.issuer._id;
       if (result.doc.status === "DRAFT") return res.status(409).json({ success: false, message: "Issue the document before sending it." });
       const recipientParty = exposeDocument(result.doc).recipient;
       const recipient = String(req.body?.recipient || recipientParty?.email || "").trim().toLowerCase();
       const cc = Array.isArray(req.body?.cc) ? [...new Set(req.body.cc.map((value: unknown) => String(value || "").trim().toLowerCase()).filter(Boolean))].slice(0, 10) as string[] : [];
-      if (!/^\S+@\S+\.\S+$/.test(recipient) || cc.some(value => !/^\S+@\S+\.\S+$/.test(value))) return res.status(400).json({ success: false, message: "Enter valid recipient and CC email addresses." });
+      const isEmail = (value: string) => /^[^\s@<>,;:"]+@[^\s@<>,;:"]+\.[^\s@<>,;:"]+$/.test(value);
+      if (!isEmail(recipient) || cc.some(value => !isEmail(value))) return res.status(400).json({ success: false, message: "Enter valid recipient and CC email addresses." });
       const idempotencyKey = String(req.body?.idempotencyKey || "").trim(); if (!idempotencyKey || idempotencyKey.length > 200) return res.status(400).json({ success: false, message: "A valid idempotency key is required." });
       const existing: any = await DocumentEmailDeliveryModel.findOne({ companyId: result.issuer._id, documentId: result.doc._id, idempotencyKey }).lean();
       if (existing) return res.json({ success: true, data: existing, reused: true });
@@ -2108,23 +2129,40 @@ export class TradeDocumentController {
       const emailAuthorization: any = result.doc.issuerSignatureSnapshot?.imageDataUrl
         ? await consumeAuthorizationIntent(req, String(req.body?.authorizationIntentId || ""), "DOCUMENT_EMAIL", emailAuthorizationPayload)
         : null;
-      const { connection, credentials } = await usableConnection(result.issuer._id);
-      const token = invitationToken(result.doc._id, idempotencyKey), inviteUrl = `${resolvePublicFrontendUrl()}/documents/share/${token}`;
-      result.doc.inviteIdempotencyKey = idempotencyKey; result.doc.inviteTokenHash = tokenHash(token); result.doc.inviteExpiresAt = new Date(Date.now() + expiresInDays * 86400000); result.doc.inviteRevokedAt = null;
-      result.doc.firstViewedAt = null; result.doc.lastViewedAt = null; result.doc.viewCount = 0; result.doc.lastDownloadedAt = null; result.doc.downloadCount = 0;
-      result.doc.auditEvents.push({ action: "COMPANY_EMAIL_QUEUED", actorId: req.user?.id || null, actorRole: normalizeRole(req.user?.role), metadata: emailAuthorization ? { recipient, provider: connection.provider, authorizationIntentId: emailAuthorization._id, authenticationMethod: emailAuthorization.authenticationMethod } : { recipient, provider: connection.provider, signatureMode: "UNSIGNED" } }); await result.doc.save();
-      const template = buildTradeDocumentEmail({ docType: result.doc.type, documentNumber: result.doc.documentNumber, status: result.doc.status, buyerName: result.doc.buyer?.name, sellerName: result.doc.seller?.name, recipientName: recipientParty?.contactName || recipientParty?.name, invitationUrl: inviteUrl, expiresAt: result.doc.inviteExpiresAt.toISOString(), message });
-      const subject = authorizedSubject;
-      delivery = await DocumentEmailDeliveryModel.create({ companyId: result.issuer._id, documentId: result.doc._id, documentRevision: result.doc.revision || 1, provider: connection.provider, sender: connection.email, recipient, cc, subject, status: "SENDING", idempotencyKey, initiatedBy: req.user?.id || null });
+      const sender = tradeDocumentSender();
+      if (!sender) return res.status(503).json({ success: false, message: "OBAOL document email is temporarily unavailable." });
+      const senderName = await documentEmailSenderName(req);
+      const obaolUrl = resolvePublicFrontendUrl();
+      const linkedRecipient = Boolean(recipientParty?.companyId || recipientParty?.associateId);
+      const token = linkedRecipient ? invitationToken(result.doc._id, idempotencyKey) : undefined;
+      const inviteUrl = token ? `${obaolUrl}/documents/share/${token}` : undefined;
+      const expiresAt = token ? new Date(Date.now() + expiresInDays * 86400000) : undefined;
+      delivery = await DocumentEmailDeliveryModel.create({ companyId: result.issuer._id, documentId: result.doc._id, documentRevision: result.doc.revision || 1, provider: "OBAOL", sender, recipient, cc, subject: authorizedSubject, status: "SENDING", idempotencyKey, initiatedBy: req.user?.id || null });
+      if (token) {
+        result.doc.inviteIdempotencyKey = idempotencyKey;
+        result.doc.inviteTokenHash = tokenHash(token);
+        result.doc.inviteExpiresAt = expiresAt;
+        result.doc.inviteRevokedAt = null;
+        result.doc.firstViewedAt = null;
+        result.doc.lastViewedAt = null;
+        result.doc.viewCount = 0;
+        result.doc.lastDownloadedAt = null;
+        result.doc.downloadCount = 0;
+      }
+      result.doc.auditEvents.push({ action: "OBAOL_EMAIL_QUEUED", actorId: req.user?.id || null, actorRole: normalizeRole(req.user?.role), metadata: emailAuthorization ? { recipient, provider: "OBAOL", authorizationIntentId: emailAuthorization._id, authenticationMethod: emailAuthorization.authenticationMethod } : { recipient, provider: "OBAOL", signatureMode: "UNSIGNED" } }); await result.doc.save();
+      const template = buildTradeDocumentEmail({ docType: result.doc.type, documentNumber: result.doc.documentNumber, status: result.doc.status, buyerName: result.doc.buyer?.name, sellerName: result.doc.seller?.name, recipientName: recipientParty?.contactName || recipientParty?.name, invitationUrl: inviteUrl, expiresAt: expiresAt?.toISOString(), message, companyName: result.issuer.name, senderName, obaolUrl, attachedPdf: true });
       const pdf = await renderPdfForDocument(result.doc), filename = `${String(result.doc.documentNumber).replace(/[^a-z0-9_-]+/gi, "-")}.pdf`;
-      const providerMessageId = await sendCompanyDocumentEmail({ connection, credentials, to: recipient, cc, subject, text: template.textPart, html: template.htmlPart, filename, pdf });
-      delivery.status = "SENT"; delivery.providerMessageId = providerMessageId; delivery.sentAt = new Date(); await delivery.save();
-      connection.lastSuccessfulUseAt = new Date(); connection.lastErrorAt = null; connection.lastErrorCode = ""; await connection.save();
-      result.doc.invitationSentAt = new Date(); result.doc.auditEvents.push({ action: "COMPANY_EMAIL_SENT", actorId: req.user?.id || null, actorRole: normalizeRole(req.user?.role), metadata: { deliveryId: delivery._id, recipient, provider: connection.provider } }); await result.doc.save();
-      return res.json({ success: true, data: delivery.toObject(), inviteUrl, expiresAt: result.doc.inviteExpiresAt, reused: false });
+      const receipt = await sendTradeDocumentEmail(recipient, authorizedSubject, template.htmlPart, template.textPart, {
+        cc,
+        attachments: [{ filename, content: pdf, contentType: "application/pdf" }],
+      });
+      accepted = true;
+      delivery.status = "SENT"; delivery.providerMessageId = receipt.messageId; delivery.sentAt = new Date(); await delivery.save();
+      result.doc.invitationSentAt = new Date(); result.doc.auditEvents.push({ action: "OBAOL_EMAIL_SENT", actorId: req.user?.id || null, actorRole: normalizeRole(req.user?.role), metadata: { deliveryId: delivery._id, recipient, provider: "OBAOL" } }); await result.doc.save();
+      return res.json({ success: true, data: delivery.toObject(), inviteUrl, expiresAt, reused: false });
     } catch (error: any) {
-      if (delivery) { delivery.status = "FAILED"; delivery.failureCode = "SEND_FAILED"; delivery.failureMessage = cleanText(error?.message || "Message could not be sent", 300); await delivery.save().catch(() => undefined); }
-      if (error?.code === 11000) { const row = await DocumentEmailDeliveryModel.findOne({ documentId: req.params.id, idempotencyKey: req.body?.idempotencyKey }).lean(); if (row) return res.json({ success: true, data: row, reused: true }); }
+      if (delivery && !accepted) { delivery.status = "FAILED"; delivery.failureCode = "SEND_FAILED"; delivery.failureMessage = "OBAOL could not send the document email."; await delivery.save().catch(() => undefined); }
+      if (companyId && error?.code === 11000) { const row = await DocumentEmailDeliveryModel.findOne({ companyId, documentId: req.params.id, idempotencyKey: req.body?.idempotencyKey }).lean(); if (row) return res.json({ success: true, data: row, reused: true }); }
       next(error);
     }
   }

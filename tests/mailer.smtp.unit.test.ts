@@ -50,17 +50,20 @@ describe("mailer smtp sender mapping", () => {
     );
   });
 
-  it("uses notify sender for trade document emails", async () => {
+  it("uses the notify sender for trade document PDFs and forwards CC", async () => {
     sendMailMock.mockResolvedValueOnce({ messageId: "notify-msg-1" });
     const { sendTradeDocumentEmail } = await import("../src/utils/mailer");
 
-    await sendTradeDocumentEmail(
+    const attachment = { filename: "INV-001.pdf", content: Buffer.from("%PDF-1.7"), contentType: "application/pdf" };
+    const result = await sendTradeDocumentEmail(
       "buyer@example.com",
       "Trade Document",
       "<p>hello</p>",
-      "hello"
+      "hello",
+      { cc: ["accounts@example.com"], attachments: [attachment] }
     );
 
+    expect(result.messageId).toBe("notify-msg-1");
     expect(createTransportMock).toHaveBeenCalledWith(
       expect.objectContaining({
         auth: expect.objectContaining({
@@ -71,6 +74,8 @@ describe("mailer smtp sender mapping", () => {
     expect(sendMailMock).toHaveBeenCalledWith(
       expect.objectContaining({
         to: "buyer@example.com",
+        cc: ["accounts@example.com"],
+        attachments: [attachment],
         from: expect.stringContaining("<no-reply@notify.obaol.com>"),
       })
     );

@@ -1,10 +1,18 @@
 import request from "supertest";
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import app from "../src/app";
 import { AssociateCompanyModel } from "../src/database/models/associateCompany";
 import { createAssociate } from "./helpers/authFixtures";
+
+import * as objectStorage from "../src/services/objectStorageService";
+import { sendTradeDocumentEmail, tradeDocumentSender } from "../src/utils/mailer";
+
+vi.mock("../src/utils/mailer", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/utils/mailer")>(),
+  sendTradeDocumentEmail: vi.fn(),
+}));
 
 const api = request(app);
 const base = "/api/v1/web/trade-documents";
@@ -69,7 +77,64 @@ describe("canonical standalone trade documents", () => {
     const pdf = await api.get(`${base}/${invoiceId}/pdf`).set("Authorization", `Bearer ${seller.token}`);
     expect(pdf.status).toBe(200);
     expect(pdf.headers["content-type"]).toContain("application/pdf");
-    expect((await api.post(`${base}/${invoiceId}/email`).set("Authorization", `Bearer ${seller.token}`).send({})).status).toBe(410);
+    expect((await api.post(`${base}/${invoiceId}/email`).set("Authorization", `Bearer ${seller.token}`).send({})).status).toBe(400);
+  });
+
+  it("emails an issued invoice through OBAOL without a company mailbox", async () => {
+    const seller = await companyUser("Invoice issuer");
+    const buyer = await companyUser("Invoice recipient", seller.company._id);
+    const customer = await api.post(`${base}/customers`).set("Authorization", `Bearer ${seller.token}`).send({
+      name: buyer.company.name,
+      contactName: buyer.associate.name,
+      email: buyer.company.email,
+      linkedCompanyId: buyer.company._id,
+      billingAddress: buyer.company.address,
+    });
+    expect(customer.status).toBe(201);
+    const created = await api.post(base).set("Authorization", `Bearer ${seller.token}`).send({
+      type: "INVOICE",
+      customerId: customer.body.data._id,
+      items: [{ description: "Cardamom", quantity: 2, unit: "KG", unitPrice: 100, taxRate: 5 }],
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.data._id;
+    let finalizedPdf: Buffer;
+    vi.spyOn(objectStorage, "putObject").mockImplementationOnce(async ({ body, originalName, mimeType }) => {
+      finalizedPdf = body;
+      return { storageProvider: "s3", bucket: "test", objectKey: "finalized/invoice.pdf", checksum: "test-checksum", size: body.length, mimeType, originalName };
+    });
+    vi.spyOn(objectStorage, "getObjectBuffer").mockImplementationOnce(async () => finalizedPdf);
+    const issue = await api.post(`${base}/${id}/issue`).set("Authorization", `Bearer ${seller.token}`).send({});
+    expect(issue.status).toBe(200);
+
+    const send = vi.mocked(sendTradeDocumentEmail);
+    send.mockClear().mockResolvedValueOnce({ messageId: "obaol-invoice-1" });
+    const payload = { idempotencyKey: "obaol-invoice", cc: ["accounts@example.com"], message: "Please review before Friday." };
+    const sendInvoice = () => api.post(`${base}/${id}/email`).set("Authorization", `Bearer ${seller.token}`).send(payload);
+    const sent = await sendInvoice();
+    expect(sent.status).toBe(200);
+    expect(sent.body.data).toMatchObject({ provider: "OBAOL", sender: tradeDocumentSender(), status: "SENT", providerMessageId: "obaol-invoice-1" });
+    expect(send).toHaveBeenCalledTimes(1);
+    const [to, subject, html, text, options] = send.mock.calls[0];
+    expect(to).toBe(buyer.company.email);
+    expect(subject).toContain("Invoice");
+    for (const body of [html, text]) {
+      expect(body).toContain(`${seller.associate.name} from ${seller.company.name}`);
+      expect(body).toContain("Please review before Friday.");
+      expect(body).toContain(sent.body.inviteUrl);
+      expect(body).toContain("Learn more about OBAOL");
+    }
+    expect(options?.cc).toEqual(payload.cc);
+    expect(options?.attachments?.[0]?.filename).toMatch(/\.pdf$/);
+    expect((options?.attachments?.[0]?.content as Buffer).subarray(0, 5).toString()).toBe("%PDF-");
+
+    const token = String(sent.body.inviteUrl).split("/").pop();
+    const review = await api.get(`${base}/share/${token}`).set("Authorization", `Bearer ${buyer.token}`);
+    expect(review.status).toBe(200);
+    expect((await sendInvoice()).body.reused).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    const history = await api.get(`${base}/${id}/email-deliveries`).set("Authorization", `Bearer ${seller.token}`);
+    expect(history.body.data).toMatchObject([{ _id: sent.body.data._id, status: "SENT" }]);
   });
 
   it("saves repeated edits to the same draft but rejects issue transitions through the update endpoint", async () => {

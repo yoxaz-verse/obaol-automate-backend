@@ -4,7 +4,7 @@ import { AssociateModel } from "../database/models/associate";
 import { RateQualityReviewModel, TradeScoreAdjustmentModel, TradeScoreConfigModel, TradeScoreHistoryModel, TradeScoreSnapshotModel } from "../database/models/tradeScore";
 import { calculateTradeScore, ensureTradeScoreConfig, getTradeScore, rebuildAllTradeScores } from "../services/tradeScoreService";
 import mongoose from "mongoose";
-import { resolveTradeScoreGuide } from "../services/tradeScoreGuide";
+import { resolveTierDetails, resolveTradeScoreGuide } from "../services/tradeScoreGuide";
 
 const fail = (res: Response, status: number, message: string) => res.status(status).json({ success: false, message });
 const safe = (fn: any) => (req: Request, res: Response, next: NextFunction) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -18,7 +18,24 @@ async function ownCompany(req: Request) {
 
 export const getMyTradeScore = safe(async (req: Request, res: Response) => {
   const companyId = await ownCompany(req); if (!companyId) return fail(res, 404, "Company not found.");
-  res.json({ success: true, data: await getTradeScore(companyId) });
+  const snapshot = await getTradeScore(companyId);
+  const config = await TradeScoreConfigModel.findOne({
+    version: snapshot.algorithmVersion,
+    status: { $in: ["PUBLISHED", "ARCHIVED"] },
+  }).select("tiers").lean();
+  const tiers = resolveTierDetails(config?.tiers);
+  const tierIndex = tiers.findIndex((tier) =>
+    tier.key === snapshot.tierKey && snapshot.score >= tier.minScore &&
+    (tier.maxScore === null || snapshot.score <= tier.maxScore)
+  );
+  const current = tiers[tierIndex];
+  const next = current ? tiers[tierIndex + 1] : undefined;
+  const tierStanding = current ? {
+    minScore: current.minScore,
+    maxScore: current.maxScore ?? 1000,
+    nextTier: next ? { label: next.label, minScore: next.minScore } : null,
+  } : null;
+  res.json({ success: true, data: { ...snapshot, tierStanding } });
 });
 
 export const getPublicTradeScore = safe(async (req: Request, res: Response) => {

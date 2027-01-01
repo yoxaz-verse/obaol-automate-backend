@@ -6,10 +6,40 @@ import { AdminModel } from "../database/models/admin";
 import { InventoryManagerModel } from "../database/models/inventoryManager";
 import verificationService from "../services/verification.service";
 import { toBlockedResponsePayload } from "../utils/preAuthGuard";
-import { getAuthNextPath, issueAuthCookie, normalizeAuthRole } from "../services/authService";
+import { getAuthModelForRole, getAuthNextPath, issueAuthCookie, normalizeAuthRole } from "../services/authService";
 import { accountVerificationStatus } from "../utils/accountVerification";
 import { normalizePhoneInput } from "../utils/phone";
 import { featureFlags } from "../config/featureFlags";
+
+// Staff verification is scoped to Profile and does not grant sign-in privileges.
+const staffProfilePhones = () => VerificationModel.db.collection<{ _id: string; phone: string }>("staffProfilePhones");
+
+export const getStaffProfileVerification = async (req: Request, res: Response) => {
+  const userId = req.user?.id;
+  const { model, canonicalRole } = getAuthModelForRole(req.user?.role);
+  if (!userId || !model || ["Associate", "Operator"].includes(canonicalRole)) {
+    return res.status(403).json({ message: "Staff account required." });
+  }
+
+  try {
+    const [account, verified] = await Promise.all([
+      model.findById(userId).select("name email phone isActive isDeleted").lean(),
+      staffProfilePhones().findOne({ _id: `${canonicalRole}:${userId}` }),
+    ]);
+    if (!account || account.isDeleted || account.isActive === false) {
+      return res.status(403).json({ message: "An active staff account is required." });
+    }
+    const phone = String(account.phone || verified?.phone || "");
+    return res.json({
+      data: {
+        _id: account._id, name: account.name, email: account.email,
+        isActive: account.isActive !== false, phone, isPhoneVerified: Boolean(phone && phone === verified?.phone),
+      },
+    });
+  } catch {
+    return res.status(500).json({ message: "Unable to load profile verification." });
+  }
+};
 
 export const sendOTP = async (req: Request, res: Response) => {
   const ip = req.headers["x-forwarded-for"] || req.socket.remoteAddress;
@@ -28,9 +58,14 @@ export const sendOTP = async (req: Request, res: Response) => {
   }
 
   try {
-    const model: any = userType === "Associate" ? AssociateModel : userType === "Operator" ? OperatorModel : null;
-    const user: any = model ? await model.findById(userId).select("email phone").lean() : null;
-    if (!user || !["email", "whatsapp"].includes(method)) return res.status(400).json({ success: false, message: "Invalid verification method." });
+    const publicRole = userType === "Associate" || userType === "Operator";
+    const { model } = getAuthModelForRole(userType);
+    const user: any = model ? await model.findById(userId).select("email phone isActive isDeleted").lean() : null;
+    if (!user || user.isDeleted || user.isActive === false || !["email", "whatsapp"].includes(method) || (!publicRole && method !== "whatsapp")) return res.status(400).json({ success: false, message: "Invalid verification method." });
+    const phone = String(user.phone || (publicRole ? "" : req.body?.phone || "")).trim();
+    if (method === "whatsapp" && !/^\+[1-9]\d{7,14}$/.test(phone)) {
+      return res.status(400).json({ message: "Enter a WhatsApp number in international format." });
+    }
     const attempt = await verificationService.initiateVerification(
       userId,
       userType,
@@ -39,7 +74,7 @@ export const sendOTP = async (req: Request, res: Response) => {
       userAgent?.toString() ?? "unknown",
       user.email || email,
       req.language,
-      { authEmailType: "signup_otp", phone: user.phone }
+      { authEmailType: "signup_otp", phone }
     );
     res.status(200).json({ success: true, message: `OTP sent to ${userType}`, data: attempt });
   } catch (error: any) {
@@ -61,22 +96,31 @@ export const verifyOTP = async (req: Request, res: Response) => {
   }
 
   try {
+    const publicRole = userType === "Associate" || userType === "Operator";
+    const { model } = getAuthModelForRole(userType);
+    if (!model || !["email", "whatsapp"].includes(method) || (!publicRole && method !== "whatsapp")) {
+      return res.status(400).json({ message: "Invalid verification method." });
+    }
     const verifiedRecord = await verificationService.verify(userId, userType, code, method);
-    if (method === "whatsapp") {
-      const model: any = userType === "Associate" ? AssociateModel : userType === "Operator" ? OperatorModel : null;
-      const current: any = model ? await model.findById(userId).select("phone").lean() : null;
-      if (!current || String(current.phone) !== verifiedRecord.destination) throw new Error("The verified number is no longer current.");
-    }
-
-    if (userType === "Associate") {
-      const updatePayload: any = {};
-      if (method === "email") updatePayload.isEmailVerified = true;
-      if (method === "whatsapp") updatePayload.isPhoneVerified = true;
-
-      await AssociateModel.findByIdAndUpdate(userId, updatePayload);
-    }
-    if (userType === "Operator") {
-      await OperatorModel.findByIdAndUpdate(userId, method === "email" ? { isEmailVerified: true } : { isPhoneVerified: true });
+    if (method === "whatsapp" && publicRole) {
+      const result = await model.updateOne(
+        { _id: userId, phone: verifiedRecord.destination },
+        { $set: { isPhoneVerified: true } },
+      );
+      if (!result.matchedCount) throw new Error("The verified number is no longer current.");
+    } else if (method === "whatsapp") {
+      const current = await model.findById(userId).select("phone isActive isDeleted").lean();
+      if (!current || current.isDeleted || current.isActive === false || (current.phone && current.phone !== verifiedRecord.destination)) {
+        throw new Error("The verified number is no longer current.");
+      }
+      await staffProfilePhones().updateOne(
+        { _id: `${userType}:${userId}` },
+        { $set: { phone: verifiedRecord.destination } },
+        { upsert: true },
+      );
+      return res.json({ success: true, message: "WhatsApp number verified successfully." });
+    } else {
+      await model.findByIdAndUpdate(userId, { isEmailVerified: true });
     }
 
     const verifiedUser = userType === "Associate"

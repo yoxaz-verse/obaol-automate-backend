@@ -1,9 +1,10 @@
 // routes/verification.routes.ts
 
-import { authenticateEmailVerificationToken } from "../middlewares/auth";
+import authenticateToken, { authenticateEmailVerificationToken } from "../middlewares/auth";
 import { otpLimiter } from "../middlewares/rateLimiter";
 import {
   checkVerificationStatus,
+  getStaffProfileVerification,
   sendOTP,
   verifyOTP,
   sendOtpForExistingEmail,
@@ -13,6 +14,7 @@ import express from "express";
 
 const router = express.Router();
 
+router.get("/staff-profile", authenticateToken, getStaffProfileVerification);
 router.post("/send-otp", otpLimiter, authenticateEmailVerificationToken, sendOTP);
 router.post("/verify-otp", otpLimiter, authenticateEmailVerificationToken, verifyOTP);
 router.post("/status", authenticateEmailVerificationToken, checkVerificationStatus);

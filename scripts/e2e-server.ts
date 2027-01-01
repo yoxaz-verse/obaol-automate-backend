@@ -68,6 +68,8 @@ const sellerCompany = await makeCompany("E2E Seller", "1002", ["seller"], ["buye
 const bothCompany = await makeCompany("E2E Both", "1004", ["buyer", "seller"], ["buyer", "seller"]);
 const serviceCompany = await makeCompany("E2E Service", "1003", ["testing"], ["testing"]);
 
+const capabilityCompany = await makeCompany("E2E Capability Profile", "1005", ["seller"], ["buyer"]);
+
 await CompanyFunctionModel.insertMany(COMPANY_FUNCTION_SEED.map((fn: any, index: number) => ({ name: fn.name, slug: fn.slug, description: fn.description || "", isActive: true, orderIndex: index + 1 })));
 const baselineMappings = createBaselineSidebarMappings(COMPANY_FUNCTION_SEED.map((fn: any) => fn.slug));
 await SidebarGovernanceModel.create({ key: "associate-sidebar", draft: { revision: 1, mappings: baselineMappings, updatedAt: new Date() }, published: { revision: 1, mappings: baselineMappings, updatedAt: new Date() } });
@@ -100,6 +102,7 @@ await Promise.all([
   AssociateModel.create(associateFixture("seller@e2e.obaol.test", "E2E Seller", "SELL", sellerCompany)),
   AssociateModel.create(associateFixture("both@e2e.obaol.test", "E2E Both", "BOTH", bothCompany)),
   AssociateModel.create(associateFixture("service@e2e.obaol.test", "E2E Service", "SERVICE", serviceCompany)),
+  AssociateModel.create(associateFixture("capability-profile@e2e.obaol.test", "E2E Capability Profile", "BOTH", capabilityCompany)),
   AssociateModel.create(associateFixture("pending@e2e.obaol.test", "E2E Pending", "BUY", buyerCompany, { registrationStatus: "PENDING_REVIEW" })),
   AssociateModel.create(associateFixture("rejected@e2e.obaol.test", "E2E Rejected", "BUY", buyerCompany, { registrationStatus: "REJECTED", reviewNotes: "E2E rejection" })),
 ]);
